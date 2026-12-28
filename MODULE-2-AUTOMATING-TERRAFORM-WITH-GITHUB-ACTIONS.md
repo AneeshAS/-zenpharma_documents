@@ -126,7 +126,7 @@ code ~/devops/zenpharma/infra/.github/workflows/terraform.yml
 name: Terraform Infrastructure
 
 # PR to main        → plan only
-# Push/merge to main → plan (auto) → approval gate → apply
+# Push/merge to main → plan → queue apply if TF_AUTO_APPLY is true
 # Manual dispatch    → plan, apply, or destroy dev environment
 
 on:
@@ -236,7 +236,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: plan
     if: |
-      (github.ref == 'refs/heads/main' && github.event_name == 'push') ||
+      (github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.TF_AUTO_APPLY == 'true') ||
       (github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'apply')
     environment: dev   # ← pauses here and waits for manual approval
     defaults:
@@ -435,7 +435,7 @@ concurrency:
   apply:
     needs: plan
     if: |
-      (github.ref == 'refs/heads/main' && github.event_name == 'push') ||
+      (github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.TF_AUTO_APPLY == 'true') ||
       (github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'apply')
     environment: dev
 ```
@@ -443,8 +443,8 @@ concurrency:
 The apply job has three important properties:
 
 1. **`needs: plan`** — Only runs after the plan job succeeds
-2. **`if:` condition** — Only runs on pushes to `main` (merge) or manual dispatch with `action: apply`. This prevents apply from running on pull requests — PRs only get a plan
-3. **`environment: dev`** — This is the approval gate. GitHub pauses the workflow and waits for a designated reviewer to approve before proceeding (we'll configure this in Section 2.4)
+2. **`if:` condition** — Queues Apply on a push to `main` when `TF_AUTO_APPLY` is `true`, or when you select `apply` in **Run workflow**. Pull requests run Plan only.
+3. **`environment: dev`** — GitHub waits for approval before running Apply when the `dev` environment has a **Required reviewers** rule. Section 2.4 shows how to configure it.
 
 ```yaml
       - name: Terraform Apply
@@ -578,11 +578,18 @@ DEV_JWT_SECRET          Updated just now
 - Value: Your S3 bucket name from Module 1.4 (e.g., `zen-pharma-terraform-state-<your-name>`)
 - Click **Add variable**
 
-You should now see 2 variables listed:
+**Variable 3: TF_AUTO_APPLY (optional)**
+
+- Enter `TF_AUTO_APPLY` as the name and `true` as the value, then click **Add variable** to queue Apply after a successful Plan on a push to `main`. A merge that changes files covered by the workflow's path filters counts as a push.
+- With `false` or with the variable unset, those pushes run Plan only. To deploy manually, go to **Actions → Terraform Infrastructure → Run workflow**, select `main`, and choose **apply**.
+- For the approval demo, configure **Required reviewers** on the `dev` environment before enabling this variable. That rule produces the **Review deployments** prompt. Without it, a queued Apply can proceed as soon as Plan succeeds.
+
+If you enable automatic Apply, you should see all three variables listed:
 
 ```
 GH_ORG              zenpharma
 TF_STATE_BUCKET     zen-pharma-terraform-state-<your-name>
+TF_AUTO_APPLY       true
 ```
 
 ### Step 3: Understand Environment-Scoped Secrets
@@ -595,13 +602,13 @@ GitHub also supports **environment-scoped secrets**. These are secrets that only
 
 ### Step 4: Verify Secrets Are Set
 
-There is no way to view secret values after creation — this is by design. To verify they work, we'll run the workflow in Section 2.5. For now, double-check that you see all 4 secrets and 2 variables listed correctly.
+There is no way to view secret values after creation — this is by design. To verify they work, we'll run the workflow in Section 2.5. For now, verify that all four secrets and the two required variables are listed. Check `TF_AUTO_APPLY` if you enabled it.
 
 ---
 
 ## 2.4 Enable Branch Protection and Approval Process
 
-Right now, anyone can push directly to `main`, which triggers an immediate apply. That's dangerous — a typo could destroy production infrastructure. We need two safety layers:
+Anyone with write access can push directly to an unprotected `main` branch. A matching push runs Plan and can queue Apply when `TF_AUTO_APPLY` is `true`. The approval demo uses two controls:
 
 1. **Branch protection** — Prevent direct pushes to `main`; require pull requests with passing checks
 2. **Environment approval** — Require a human to approve before `terraform apply` runs
@@ -687,7 +694,7 @@ Now that branch protection and environment approval are configured, here is the 
 
 5. Merge the PR
    └── GitHub triggers: push event (merge commit on main)
-   └── Workflow runs: Plan job re-runs → Apply job starts
+   └── Workflow runs: Plan re-runs → Apply queues if TF_AUTO_APPLY is true
    └── Apply job pauses: "Waiting for review — dev environment"
 
 6. Environment Approval
@@ -788,7 +795,7 @@ gh pr create \
 Plan: XX to add, 0 to change, 0 to destroy.
 ```
 
-> **Note:** The apply job will NOT run at this point — it only runs on pushes to `main`, not on pull requests. The PR only triggers the plan.
+> **Note:** The pull request triggers Plan only.
 
 6. Once the plan succeeds, the PR check shows: **Terraform Plan — passed**
 
@@ -802,7 +809,7 @@ Plan: XX to add, 0 to change, 0 to destroy.
 
 ### Step 7: Watch Plan and Apply on Main
 
-After merging, the push to `main` triggers the workflow again:
+After merging a change covered by the path filters, the push to `main` triggers the workflow again. For the approval demo below, set the `TF_AUTO_APPLY` repository variable to `true` and configure a required reviewer on `dev`.
 
 1. Go to the **Actions** tab in your repository
 2. You should see a new workflow run triggered by the merge
@@ -811,6 +818,8 @@ After merging, the push to `main` triggers the workflow again:
    - **Terraform Apply** — Waiting for environment approval
 
 4. The apply job shows: **Waiting for review — dev**
+
+If Plan succeeds and Apply shows **Skipped**, check `TF_AUTO_APPLY` under **Settings → Secrets and variables → Actions → Variables**. You can also use **Run workflow** on `main` with **apply** to request a deployment without another merge.
 
 ### Step 8: Approve and Apply
 
@@ -943,8 +952,8 @@ Let's recap all the protections preventing accidental destruction:
 | What We Configured | Details |
 |-------------------|---------|
 | **GitHub Secrets** | AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, DEV_DB_PASSWORD, DEV_JWT_SECRET |
-| **GitHub Variables** | GH_ORG (org name), TF_STATE_BUCKET (S3 bucket name) |
-| **Terraform Workflow** | 3 jobs: Plan (on every push/PR), Apply (on merge to main + approval), Destroy (manual + confirmation) |
+| **GitHub Variables** | `GH_ORG`, `TF_STATE_BUCKET`, and optional `TF_AUTO_APPLY` |
+| **Terraform Workflow** | Plan on matching pushes and PRs. Apply on a matching push to `main` with `TF_AUTO_APPLY=true` or a manual run. Destroy by manual run with confirmation. |
 | **Concurrency Control** | One Terraform run per branch at a time, no cancellation |
 | **Artifact Passing** | Plan file uploaded by plan job, downloaded by apply job |
 | **Branch Protection** | Required PRs (0 approvals — solo-friendly), no direct pushes to main |

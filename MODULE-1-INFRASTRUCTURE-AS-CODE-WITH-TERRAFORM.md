@@ -288,8 +288,9 @@ Terraform stores the state of your infrastructure in a **state file**. By defaul
 Replace `<your-name>` with a unique identifier (S3 bucket names must be globally unique):
 
 ```bash
+git_id="aneeshas"
 aws s3api create-bucket \
-  --bucket zen-pharma-terraform-state-<your-name> \
+  --bucket zen-pharma-terraform-state-"${git_id}" \
   --region us-east-1
 ```
 
@@ -302,7 +303,7 @@ Versioning protects you from accidental state file corruption — you can always
 
 ```bash
 aws s3api put-bucket-versioning \
-  --bucket zen-pharma-terraform-state-<your-name> \
+  --bucket zen-pharma-terraform-state-"${git_id}" \
   --versioning-configuration Status=Enabled
 ```
 
@@ -312,7 +313,7 @@ Terraform state files contain sensitive data — resource IDs, RDS endpoints, IA
 
 ```bash
 aws s3api put-bucket-encryption \
-  --bucket zen-pharma-terraform-state-<your-name> \
+  --bucket zen-pharma-terraform-state-"${git_id}" \
   --server-side-encryption-configuration '{
     "Rules": [
       {
@@ -333,7 +334,7 @@ State files should never be publicly accessible. This is a safety net in case so
 
 ```bash
 aws s3api put-public-access-block \
-  --bucket zen-pharma-terraform-state-<your-name> \
+  --bucket zen-pharma-terraform-state-"${git_id}" \
   --public-access-block-configuration \
     BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
 ```
@@ -346,7 +347,7 @@ aws s3 ls | grep zen-pharma
 
 # Check versioning is enabled
 aws s3api get-bucket-versioning \
-  --bucket zen-pharma-terraform-state-<your-name>
+  --bucket zen-pharma-terraform-state-"${git_id}"
 ```
 
 **Expected output:**
@@ -359,7 +360,7 @@ aws s3api get-bucket-versioning \
 ```bash
 # Check encryption is enabled
 aws s3api get-bucket-encryption \
-  --bucket zen-pharma-terraform-state-<your-name>
+  --bucket zen-pharma-terraform-state-"${git_id}"
 ```
 
 **Expected output:**

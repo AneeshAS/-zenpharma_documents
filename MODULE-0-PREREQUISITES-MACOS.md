@@ -16,7 +16,7 @@ brew --version
 
 You need an [AWS account](https://aws.amazon.com/) with permission to provision the lab infrastructure and a [GitHub account](https://github.com/signup) with permission to create the course repositories and run GitHub Actions. If you use an existing lab account, check its service access and budget before provisioning.
 
-**On this Mac:** The version checks passed for AWS CLI 2.44.6, Terraform 1.17.3, kubectl 1.38.0, Helm 3.22.2, Git 2.54.0, Python 3.14.5, and GitHub CLI 2.108.0. Homebrew, Xcode Command Line Tools, VS Code’s `code` command, and `jq` were also found. Skip the tool installation commands below. Docker can wait until Module 4.
+**On this Mac:** The version checks passed for AWS CLI 2.44.6, Terraform 1.17.3, kubectl 1.38.0, Helm 3.22.2, Git 2.54.0, Python 3.14.5, GitHub CLI 2.108.0, and Podman 5.8.3. Homebrew, Xcode Command Line Tools, VS Code’s `code` command, and `jq` were also found. Skip the tool installation commands below.
 
 ## 2. Choose an EKS version before provisioning
 
@@ -180,9 +180,26 @@ git -C documents push -u origin docs/macos-prerequisites
 
 ## 7. Tools for later modules
 
-- **Module 4:** Install Docker Desktop for your Mac’s chip, launch it, and confirm `docker info` can reach the engine before the local `docker build` and `docker run` exercise. Module 4 also covers signing up for SonarCloud and configuring the CI integration. [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) · [Module 4](MODULE-4-DOCKERIZE-AND-BUILD-CICD-FOR-FRONTEND.md)
-- **Module 7:** Run `jq --version` to check for the JSON tool used in the health check. If it is missing, run `brew install jq`. [Module 7](MODULE-7-DOCKERIZE-AND-DEPLOY-BACKEND-MICROSERVICES.md)
+### Module 4 local build with Podman
 
-The course’s CI runners and Docker builds supply the application build runtimes. Host installs of Node.js, Java, and Maven are optional for development outside those builds.
+Run `podman machine list` in Terminal. If the list is empty, create a machine with `podman machine init`. Start the machine with `podman machine start` if it is stopped, then run `podman info` to verify the connection. [Podman setup on macOS](https://podman.io/docs/installation)
+
+Once the frontend Dockerfile is available, build and run it locally:
+
+```bash
+cd ~/devops/zenpharma/frontend
+podman build -t pharma-ui .
+podman run --rm -p 127.0.0.1:8080:80 pharma-ui
+```
+
+Open `http://localhost:8080` and press **Ctrl+C** in Terminal when you’re done. If Nginx reports `host not found in upstream "api-gateway"`, add `--add-host api-gateway:127.0.0.1` before the image name in the run command to test the UI by itself. The API will be unavailable in that test. [Podman build reference](https://docs.podman.io/en/latest/markdown/podman-build.1.html) · [Podman run reference](https://docs.podman.io/en/latest/markdown/podman-run.1.html)
+
+Use the Docker commands in the GitHub Actions workflows, which run on GitHub’s runners. Module 4 also covers SonarCloud setup for those workflows. [Module 4](MODULE-4-DOCKERIZE-AND-BUILD-CICD-FOR-FRONTEND.md)
+
+### Module 7 health check
+
+Run `jq --version` to check for the JSON tool used in the health check. If it is missing, run `brew install jq`. [Module 7](MODULE-7-DOCKERIZE-AND-DEPLOY-BACKEND-MICROSERVICES.md)
+
+The course’s CI runners and container builds supply the application build runtimes. Host installs of Node.js, Java, and Maven are optional for development outside those builds.
 
 **Next** [Module 1 — Infrastructure as Code with Terraform](MODULE-1-INFRASTRUCTURE-AS-CODE-WITH-TERRAFORM.md)
