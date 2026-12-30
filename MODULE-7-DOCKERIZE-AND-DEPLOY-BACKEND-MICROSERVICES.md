@@ -5,6 +5,19 @@
 
 ---
 
+## Lab Settings Before You Start
+
+| Setting | Value |
+|---------|-------|
+| AWS account and region | `810995309001`, `ap-southeast-2` (Sydney) |
+| EKS cluster and namespace | `pharma-dev-cluster`, `dev` |
+| Backend source | `AneeshAS/backend`, branch `develop` |
+| GitOps source | `AneeshAS/gitops`, branch `main`, clone URL `https://github.com/AneeshAS/gitops.git` |
+| ECR registry | `810995309001.dkr.ecr.ap-southeast-2.amazonaws.com` |
+| SonarCloud | Organization `aneeshas`. Copy the backend project key after importing the project in Section 7.7. |
+
+If you tore down DEV after Module 6, recreate the state bucket and infrastructure, bootstrap EKS, initialize the database schemas, and redeploy the frontend before the end-to-end test.
+
 ## 7.1 Overview of Backend Architecture
 
 In Module 6 we deployed the frontend (pharma-ui). The frontend shows a login screen and navigation, but every API call fails because there are no backend services running yet. In this module we Dockerize all 8 backend microservices, create CI/CD pipelines, and deploy them to the EKS cluster.
@@ -98,7 +111,7 @@ ENTRYPOINT ["java", "-jar", "-Djava.security.egd=file:/dev/./urandom", "app.jar"
 | `FROM eclipse-temurin:17-jre` | Uses the Eclipse Temurin Java 17 **JRE** (Java Runtime Environment), not the JDK. The JRE is smaller (~200 MB vs ~400 MB) because it does not include the compiler, debugger, or development tools. At runtime, we only need to *run* the jar, not compile code. |
 | `WORKDIR /app` | Sets the working directory inside the container. |
 | `RUN groupadd -r pharma && useradd -r -g pharma pharma` | Creates a non-root system user `pharma`. Running as root inside containers is a security risk — if an attacker escapes the JVM, they would have root access to the container filesystem. |
-| `COPY target/*.jar app.jar` | Copies the Spring Boot "fat jar" from the Maven build output. Spring Boot packages everything (application code + all dependencies) into a single executable jar file. This means Maven must run **before** `docker build`. |
+| `COPY target/*.jar app.jar` | Copies the executable Spring Boot JAR, including its dependencies, from the Maven build output. Run Maven before building the container image. |
 | `USER pharma` | Switches to the non-root user for all subsequent commands and the final ENTRYPOINT. |
 | `EXPOSE <port>` | Documents which port the service listens on. Each service uses a different port (see table below). This is informational — the actual port is set by Spring Boot in `application.yml`. |
 | `ENTRYPOINT ["java", "-jar", "-Djava.security.egd=file:/dev/./urandom", "app.jar"]` | Starts the Spring Boot application. The `-Djava.security.egd` flag tells Java to use `/dev/urandom` instead of `/dev/random` for cryptographic operations, which avoids blocking on entropy-starved containers. |
@@ -107,7 +120,7 @@ ENTRYPOINT ["java", "-jar", "-Djava.security.egd=file:/dev/./urandom", "app.jar"
 > The JDK includes `javac` (compiler), `jdb` (debugger), `jconsole`, and other development tools. None of these are needed at runtime. Using the JRE reduces image size by ~200 MB and removes tools that an attacker could exploit if they gain shell access to the container.
 
 > **Why `target/*.jar`? Where does it come from?**
-> Spring Boot's Maven plugin (`spring-boot-maven-plugin`) creates a "fat jar" during `mvn package`. This jar contains the compiled application **plus** all Maven dependencies embedded inside. In CI, the reusable workflow runs `mvn verify` before `docker build`, which produces the jar. Locally, you would run `mvn package -DskipTests` first.
+> Spring Boot's Maven plugin (`spring-boot-maven-plugin`) creates a "fat jar" during `mvn package`. This jar contains the compiled application **plus** all Maven dependencies embedded inside. On your Mac, run `mvn package -DskipTests` before `podman build`. GitHub Actions runs `mvn verify` before its Docker build.
 
 Create the Dockerfile for each Java service with the correct port:
 
@@ -201,13 +214,30 @@ EOF
 echo "Created notification-service/Dockerfile"
 ```
 
+### Optional: Build Locally with Podman on macOS
+
+Use the same Podman machine as in [Module 4 for macOS](MODULE-4-DOCKERIZE-AND-BUILD-CICD-FOR-FRONTEND-MACOS.md). Once the machine is running, build from the backend repository root. The Java example requires Java 17 and Maven on your Mac. The notification-service Dockerfile installs its Node.js dependencies during the build.
+
+```bash
+cd ~/devops/zenpharma/backend
+
+# Java example
+mvn -f api-gateway/pom.xml package -DskipTests &&
+  podman build -t api-gateway:local ./api-gateway
+
+# Node.js example
+podman build -t notification-service:local ./notification-service
+```
+
+These commands build local images for testing. The workflows in Section 7.3 use Docker on GitHub-hosted runners to build and publish images to ECR. You can continue to GitHub Actions without doing the optional local builds.
+
 ### Step 3: Commit and Push Dockerfiles
 
 ```bash
 cd ~/devops/zenpharma/backend
 git add */Dockerfile
 git commit -m "feat: add Dockerfiles for all 8 backend microservices"
-git push
+git push origin HEAD
 ```
 
 > **Tag `backend` repo: `module-7.2-dockerfiles`**
@@ -268,7 +298,7 @@ on:
         description: "AWS region where ECR lives"
         required: false
         type: string
-        default: us-east-1
+        default: ap-southeast-2
       needs-database:
         description: "Start a PostgreSQL 15 container for integration tests"
         required: false
@@ -289,11 +319,7 @@ on:
         required: false
 ```
 
-The YAML above shows only the `workflow_call` interface (inputs, outputs, secrets). The full file is ~250 lines and contains the complete `jobs:` block with all 7 pipeline stages. **Copy the full file from the course reference materials:**
-
-```bash
-cp /path/to/course-materials/backend/.github/workflows/_java-build.yml .github/workflows/
-```
+The YAML above shows only the `workflow_call` interface (inputs, outputs, secrets). The full file is ~250 lines and contains the complete `jobs:` block with all 7 pipeline stages. Use the existing full workflow at `.github/workflows/_java-build.yml` in `AneeshAS/backend`.
 
 > **Tip:** These workflow files are too long to type manually. Always copy them from the course reference materials, then review the key sections explained below.
 
@@ -304,7 +330,7 @@ cp /path/to/course-materials/backend/.github/workflows/_java-build.yml .github/w
 | `service-name` | Human-readable name, used in job titles and artifact names |
 | `service-dir` | Directory containing the service code (e.g., `api-gateway`). Used for `cd` and path references |
 | `ecr-repository` | ECR repository name — must match what Terraform created in Module 1 |
-| `aws-region` | AWS region for ECR (defaults to `us-east-1`) |
+| `aws-region` | AWS region for ECR (defaults to `ap-southeast-2`) |
 | `needs-database` | If `true`, starts a PostgreSQL 15 container for integration tests. Services like auth-service and inventory-service need this |
 
 **Outputs:** The workflow outputs `image-tag` (e.g., `sha-a1b2c3d`) and `registry` (ECR base URL). The calling workflow uses these to update the GitOps values file.
@@ -422,7 +448,7 @@ on:
         description: "AWS region where ECR lives"
         required: false
         type: string
-        default: us-east-1
+        default: ap-southeast-2
     outputs:
       image-tag:
         description: "Docker image tag pushed to ECR (format: sha-<7chars>)"
@@ -435,11 +461,7 @@ on:
         required: true
 ```
 
-**Copy the full file from the course reference materials:**
-
-```bash
-cp /path/to/course-materials/backend/.github/workflows/_node-build.yml .github/workflows/
-```
+Use the existing full workflow at `.github/workflows/_node-build.yml` in `AneeshAS/backend`.
 
 **Differences from the Java pipeline:**
 
@@ -456,11 +478,7 @@ The Docker build, Trivy scan, ECR push, and Cosign signing stages are identical 
 
 For feature branches and PRs, we want **fast feedback** — developers should not wait 15+ minutes for a Docker build and ECR push when they just want to know if their code compiles and passes tests.
 
-**Copy the full file from the course reference materials:**
-
-```bash
-cp /path/to/course-materials/backend/.github/workflows/_java-pr-check.yml .github/workflows/
-```
+Use the existing full workflow at `.github/workflows/_java-pr-check.yml` in `AneeshAS/backend`.
 
 The `workflow_call` interface:
 
@@ -502,11 +520,7 @@ on:
 
 ### Step 4: Create `_node-pr-check.yml` — Lightweight Node.js PR Workflow
 
-The Node.js equivalent for notification-service PRs.
-
-```bash
-cp /path/to/course-materials/backend/.github/workflows/_node-pr-check.yml .github/workflows/
-```
+Use the existing `.github/workflows/_node-pr-check.yml` in `AneeshAS/backend` for notification-service PRs.
 
 The `workflow_call` interface:
 
@@ -584,7 +598,7 @@ permissions:
   actions: read
 
 env:
-  AWS_REGION: us-east-1
+  AWS_REGION: ap-southeast-2
   ECR_REPOSITORY: api-gateway
   GITOPS_REPO: ${{ vars.GITOPS_REPO }}
 
@@ -598,7 +612,7 @@ jobs:
       service-name: api-gateway
       service-dir: api-gateway
       ecr-repository: api-gateway
-      aws-region: us-east-1
+      aws-region: ap-southeast-2
       needs-database: false
     secrets: inherit
 
@@ -640,13 +654,13 @@ jobs:
 **Job 1: `build`** — Calls the reusable `_java-build.yml` workflow. This runs all 7 stages (Maven, SonarCloud, OWASP, Docker, Trivy, ECR, Cosign). For notification-service, this calls `_node-build.yml` instead.
 
 **Job 2: `deploy-dev`** — After a successful build, this job:
-1. Checks out the GitOps repo (`zen-gitops`)
+1. Checks out the GitOps repo (`AneeshAS/gitops`)
 2. Uses `yq` to update `.image.tag` in `envs/dev/values-api-gateway.yaml` to the new SHA tag
-3. Commits and pushes directly to the `main` branch of zen-gitops
+3. Commits and pushes directly to the `main` branch of `AneeshAS/gitops`
 4. ArgoCD detects the change and auto-syncs the deployment
 
 > **Why `git pull --rebase origin main` before push?**
-> In a monorepo with 8 services, multiple CI pipelines may finish around the same time and all try to push to the zen-gitops repo. Without `pull --rebase`, the second push would fail with "rejected — non-fast-forward." The rebase pulls the latest changes (from other services) and replays our commit on top, avoiding merge conflicts.
+> In a monorepo with 8 services, multiple CI pipelines may finish around the same time and all try to push to the AneeshAS/gitops repo. Without `pull --rebase`, the second push would fail with "rejected — non-fast-forward." The rebase pulls the latest changes (from other services) and replays our commit on top, avoiding merge conflicts.
 
 > **Why `paths` filtering?**
 > The `paths` filter ensures that a change to `auth-service/src/...` only triggers the auth-service pipeline, not all 8 pipelines. Without this, every commit would trigger 8 parallel builds even if only one service changed. This is a key benefit of the monorepo approach — granular triggering.
@@ -715,7 +729,7 @@ permissions:
   actions: read
 
 env:
-  AWS_REGION: us-east-1
+  AWS_REGION: ap-southeast-2
   ECR_REPOSITORY: notification-service
   GITOPS_REPO: ${{ vars.GITOPS_REPO }}
 
@@ -729,7 +743,7 @@ jobs:
       service-dir: notification-service
       ecr-repository: notification-service
       node-version: '22'
-      aws-region: us-east-1
+      aws-region: ap-southeast-2
     secrets: inherit
 
   deploy-dev:
@@ -822,6 +836,14 @@ Plus the reusable workflows and promotion workflows:
 
 **Total: 22 workflow files** (16 per-service + 4 reusable + 2 promotion)
 
+**Check the inherited workflow files before pushing.** Set `AWS_REGION` and the `aws-region` argument to `ap-southeast-2` in all eight full CI workflows. Set the `aws-region` default in `_java-build.yml` and `_node-build.yml` to `ap-southeast-2` as well. Run this from the backend repository to find any remaining trainer region in the workflows:
+
+```bash
+rg -n 'us-east-1' .github/workflows
+```
+
+The check should print nothing. Keep the service names and ECR repository names from the table above.
+
 The pattern is identical across all Java services — only `service-name`, `service-dir`, `ecr-repository`, and `needs-database` change. Create the remaining workflows by copying `ci-api-gateway.yml` and `ci-pr-api-gateway.yml` and replacing the service-specific values.
 
 > **Why not use a matrix strategy?**
@@ -855,7 +877,7 @@ on:
         options:
           - api-gateway
           - auth-service
-          - catalog-service
+          - drug-catalog-service
           - inventory-service
           - manufacturing-service
           - notification-service
@@ -976,13 +998,13 @@ on:
   workflow_dispatch:
     inputs:
       service:
-        description: 'Service to promote (use the zen-gitops name)'
+        description: 'Service to promote (use the GitOps service name)'
         required: true
         type: choice
         options:
           - api-gateway
           - auth-service
-          - catalog-service
+          - drug-catalog-service
           - inventory-service
           - manufacturing-service
           - notification-service
@@ -1131,7 +1153,7 @@ Now commit all workflow files from sections 7.3–7.5 as a single commit — reu
 cd ~/devops/zenpharma/backend
 git add .github/workflows/
 git commit -m "ci: add all CI/CD pipelines and promotion workflow for backend services"
-git push
+git push origin HEAD
 ```
 
 > **Tag `backend` repo: `module-7.5-backend-workflows`**
@@ -1147,12 +1169,7 @@ git push
 
 Now we add the Kubernetes configuration for each backend service to the GitOps repository.
 
-> **Tip:** There are 8 values files + 8 ArgoCD app manifests to create. You can either create them manually (shown below) or copy them from the course reference materials:
-> ```bash
-> cp /path/to/course-materials/gitops/envs/dev/values-*.yaml ~/devops/zenpharma/gitops/envs/dev/
-> cp /path/to/course-materials/gitops/argocd/apps/dev/*-app.yaml ~/devops/zenpharma/gitops/argocd/apps/dev/
-> ```
-> If you copy, make sure the `repoURL` in each ArgoCD app manifest points to your actual gitops repo URL (e.g., `https://github.com/zenpharma/gitops.git`). Also replace the `<AWS_ACCOUNT_ID>` in values files with your actual account ID.
+Create the eight backend values files and eight Application manifests below. If you copy from course materials, copy only the backend service files so your deployed frontend values and Application stay intact. Use `https://github.com/AneeshAS/gitops.git` in every Application and `810995309001.dkr.ecr.ap-southeast-2.amazonaws.com/<service>` in its values file. For a fresh service, start with `sha-pending` and wait for CI to publish and commit the actual tag before applying the Application. The lab pods receive their secrets through Kubernetes Secrets, so remove any copied trainer IAM role annotations.
 
 ### Step 1: Create Values Files for Each Backend Service
 
@@ -1168,8 +1185,8 @@ Here is the complete `envs/dev/values-api-gateway.yaml` as the detailed referenc
 replicaCount: 1
 fullnameOverride: api-gateway
 image:
-  repository: <AWS_ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/api-gateway
-  tag: sha-32835e1
+  repository: 810995309001.dkr.ecr.ap-southeast-2.amazonaws.com/api-gateway
+  tag: sha-pending
   pullPolicy: Always
 service:
   type: ClusterIP
@@ -1236,8 +1253,7 @@ volumes:
     emptyDir: {}
 serviceAccount:
   create: true
-  annotations:
-    eks.amazonaws.com/role-arn: arn:aws:iam::<AWS_ACCOUNT_ID>:role/pharma-dev-eks-role
+  annotations: {}
   name: api-gateway
 ```
 
@@ -1275,7 +1291,7 @@ You need a values file for each service:
 ```
 envs/dev/values-api-gateway.yaml
 envs/dev/values-auth-service.yaml
-envs/dev/values-catalog-service.yaml
+envs/dev/values-drug-catalog-service.yaml
 envs/dev/values-inventory-service.yaml
 envs/dev/values-manufacturing-service.yaml
 envs/dev/values-supplier-service.yaml
@@ -1289,8 +1305,8 @@ Here is the **notification-service** values file to show the Node.js differences
 replicaCount: 1
 fullnameOverride: notification-service
 image:
-  repository: <AWS_ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/notification-service
-  tag: sha-f3307fa
+  repository: 810995309001.dkr.ecr.ap-southeast-2.amazonaws.com/notification-service
+  tag: sha-pending
   pullPolicy: Always
 service:
   type: ClusterIP
@@ -1334,9 +1350,6 @@ configmap:
   NODE_ENV: development
   PORT: "3000"
   LOG_LEVEL: debug
-  SMTP_HOST: "smtp.example.com"
-  SMTP_PORT: "587"
-  EMAIL_FROM: "noreply-dev@example.com"
 envFrom:
   - secretRef:
       name: db-credentials
@@ -1351,10 +1364,12 @@ serviceAccount:
 | Setting | Java services | notification-service |
 |---------|--------------|---------------------|
 | Port | 8080 | 3000 |
-| `configmap` | `SPRING_PROFILES_ACTIVE`, service URLs | `NODE_ENV`, `PORT`, SMTP settings |
+| `configmap` | `SPRING_PROFILES_ACTIVE`, service URLs | `NODE_ENV`, `PORT`, log level |
 | `envFrom` | `db-credentials` + `jwt-secret` | `db-credentials` only |
 | Memory requests | 256Mi | 128Mi (Node.js is lighter than JVM) |
 | Probe initial delay | 30-60s | 10-20s (Node.js starts faster) |
+
+The DEV values omit SMTP configuration. If you add email delivery later, the service reads `SMTP_HOST`, `SMTP_PORT`, and `SMTP_FROM`. Provide SMTP credentials through a Kubernetes Secret.
 
 ### Step 3: Create ArgoCD Application Manifests
 
@@ -1378,7 +1393,7 @@ spec:
   project: pharma
 
   source:
-    repoURL: https://github.com/zenpharma/gitops.git
+    repoURL: https://github.com/AneeshAS/gitops.git
     targetRevision: HEAD
     path: helm-charts
     helm:
@@ -1418,7 +1433,7 @@ Create an ArgoCD Application for each service:
 ```
 argocd/apps/dev/api-gateway-app.yaml
 argocd/apps/dev/auth-service-app.yaml
-argocd/apps/dev/catalog-service-app.yaml
+argocd/apps/dev/drug-catalog-service-app.yaml
 argocd/apps/dev/inventory-service-app.yaml
 argocd/apps/dev/manufacturing-service-app.yaml
 argocd/apps/dev/supplier-service-app.yaml
@@ -1436,7 +1451,7 @@ argocd/apps/dev/notification-service-app.yaml
 cd ~/devops/zenpharma/gitops
 git add envs/dev/values-*.yaml argocd/apps/dev/*-app.yaml
 git commit -m "feat: add backend service values files and ArgoCD applications for dev"
-git push
+git push origin main
 ```
 
 > **Tag `gitops` repo: `module-7.6-backend-values`**
@@ -1473,8 +1488,8 @@ In Module 4 you added the **frontend** repo to SonarCloud. Now add the **backend
 
 1. Go to your backend project page on SonarCloud
 2. Click **Project Information** (bottom of the left sidebar)
-3. Copy the **Project Key** (e.g., `zenpharma_backend`)
-4. The **Organization Key** is the same one you used for frontend (e.g., `zenpharma`)
+3. Copy the exact **Project Key** shown for `AneeshAS/backend` into `SONAR_PROJECT_KEY_BACKEND`.
+4. Set **Organization Key** to `aneeshas`.
 
 > **Note:** You can reuse the same `SONAR_TOKEN` from Module 4 — it is a user-level token, not project-specific. One token works for all projects in your organization.
 
@@ -1487,7 +1502,7 @@ Go to your **backend** repository on GitHub:
 
 | Secret | Value | Purpose |
 |--------|-------|---------|
-| `AWS_ACCOUNT_ID` | Your 12-digit AWS account ID | Used by OIDC role assumption for ECR access |
+| `AWS_ACCOUNT_ID` | `810995309001` | Used by OIDC role assumption for ECR access |
 | `GITOPS_TOKEN` | The fine-grained PAT created in Module 4 | Push commits and open PRs in gitops repo |
 | `SONAR_TOKEN` | Same token from Module 4 (or generate a new one) | Authenticates SonarCloud SAST and code-quality scans |
 
@@ -1501,8 +1516,8 @@ In the same **Secrets and variables** > **Actions** page:
 
 | Variable | Value | How to Find |
 |----------|-------|-------------|
-| `GITOPS_REPO` | `<your-github-org>/gitops` | Your gitops repo in `owner/repo` format |
-| `SONAR_ORG` | Your SonarCloud organization key | Same as frontend — SonarCloud → **Project Information** |
+| `GITOPS_REPO` | `AneeshAS/gitops` | Your gitops repo in `owner/repo` format |
+| `SONAR_ORG` | `aneeshas` | Same as frontend — SonarCloud → **Project Information** |
 | `SONAR_PROJECT_KEY_BACKEND` | Project key for backend | SonarCloud → backend project → **Project Information** |
 
 ### Step 4: Protect Main Branch
@@ -1516,15 +1531,25 @@ In the same **Secrets and variables** > **Actions** page:
 5. **Do NOT enable** "Require status checks to pass before merging"
 6. Click **Create**
 
-### Step 5: Create Develop Branch
+### Step 5: Check AWS OIDC Trust for Backend DEV
+
+Before running backend CI, the Terraform-managed `pharma-dev-github-actions-role` must trust the exact OIDC subject for this fork's `develop` builds:
+
+```text
+repo:AneeshAS@10044532/backend@1507428897:ref:refs/heads/develop
+```
+
+If the Terraform policy still has the name-only backend subject, update it in `infra/modules/iam/github-actions-oidc.tf` using the same dev-environment override pattern as the frontend in Module 1. Merge and apply the Terraform change before triggering CI. Keep using the role name above in the workflow.
+
+### Step 6: Create Develop Branch
 
 ```bash
 cd ~/devops/zenpharma/backend
-git checkout -b develop
+git switch -c develop
 git push -u origin develop
 ```
 
-All CI/CD workflows trigger on pushes to `develop` — this branch is where active development happens. Feature branches merge into `develop` via PRs.
+Create `develop` only if it is missing. If it already exists on GitHub, fetch it from `origin` and switch to it. The full CI workflows trigger on matching file changes pushed to `develop` or when you manually run them on that branch.
 
 ---
 
@@ -1541,42 +1566,32 @@ cd ~/devops/zenpharma
 **Trigger pipelines:**
 
 ```bash
-python3 04_run_pipeline.py
+python3 infra/scripts/04_run_pipeline.py
 ```
 
-Select **Option B** (Backend — all services) or **Option A** (All services — frontend + backend). This pushes a trigger commit to the `develop` branch, which activates all 8 per-service CI workflows via the `paths` filter.
+Use `AneeshAS`, `backend`, and `develop` when prompted. Select **B** (all backend services). The script manually dispatches the eight workflows on GitHub Actions.
 
 **Deploy services:**
 
 ```bash
-python3 05_deploy_services.py
+python3 infra/scripts/05_deploy_services.py
 ```
 
-Select **Option A** (Deploy all) to `kubectl apply` all ArgoCD Application manifests.
+Wait for the eight DEV deploy jobs to finish. Pull GitOps `main`, confirm its backend values now contain published tags, then select **dev** and **B** to apply the backend Applications.
 
 ### Option B: Manual
 
-**Trigger pipelines by pushing to develop:**
+**Trigger pipelines from GitHub Actions.** In `AneeshAS/backend`, open each of the eight full CI workflows listed in Section 7.4. Select **Run workflow**, choose the `develop` branch in the branch selector, and run it. A regular push to `develop` also triggers workflows whose path filters match the commit.
 
-```bash
-cd ~/devops/zenpharma/backend
-git checkout develop
-# Make a small change (e.g., update a comment) in each service directory
-# Or use workflow_dispatch from the GitHub Actions UI
-git push
-```
-
-Since all 8 service directories have changes, all 8 CI pipelines will trigger simultaneously.
-
-**Deploy by applying ArgoCD manifests:**
+**Apply the backend Argo CD manifests after CI publishes the images.** Pull GitOps `main` and check that every backend values file has a published image tag before applying its Application.
 
 ```bash
 cd ~/devops/zenpharma/gitops
+git pull --ff-only origin main
 
-# Apply each ArgoCD Application manifest
-for app in argocd/apps/dev/*-app.yaml; do
-  kubectl apply -f "$app"
-  echo "Applied: $app"
+for service in api-gateway auth-service drug-catalog-service inventory-service \
+  manufacturing-service supplier-service qc-service notification-service; do
+  kubectl apply -f "argocd/apps/dev/${service}-app.yaml" || break
 done
 ```
 
@@ -1584,7 +1599,7 @@ done
 ```
 application.argoproj.io/api-gateway-dev created
 application.argoproj.io/auth-service-dev created
-application.argoproj.io/catalog-service-dev created
+application.argoproj.io/drug-catalog-service-dev created
 application.argoproj.io/inventory-service-dev created
 application.argoproj.io/manufacturing-service-dev created
 application.argoproj.io/notification-service-dev created
@@ -1620,7 +1635,7 @@ Each workflow will progress through: Build & Security Gates → Deploy DEV.
 
 ```bash
 cd ~/devops/zenpharma
-python3 06_verify_deployment.py
+python3 infra/scripts/06_verify_deployment.py
 ```
 
 This script checks:
@@ -1635,7 +1650,7 @@ This script checks:
    - `pharma-ui-dev` (from Module 5/6)
    - `api-gateway-dev`
    - `auth-service-dev`
-   - `catalog-service-dev`
+   - `drug-catalog-service-dev`
    - `inventory-service-dev`
    - `manufacturing-service-dev`
    - `notification-service-dev`
@@ -1655,7 +1670,7 @@ kubectl get pods -n dev
 NAME                                      READY   STATUS    RESTARTS   AGE
 api-gateway-xxxxxxxxx-xxxxx               1/1     Running   0          5m
 auth-service-xxxxxxxxx-xxxxx              1/1     Running   0          5m
-catalog-service-xxxxxxxxx-xxxxx           1/1     Running   0          5m
+drug-catalog-service-xxxxxxxxx-xxxxx           1/1     Running   0          5m
 inventory-service-xxxxxxxxx-xxxxx         1/1     Running   0          5m
 manufacturing-service-xxxxxxxxx-xxxxx     1/1     Running   0          5m
 notification-service-xxxxxxxxx-xxxxx      1/1     Running   0          5m
@@ -1666,15 +1681,17 @@ supplier-service-xxxxxxxxx-xxxxx          1/1     Running   0          5m
 
 ### Step 4: Test API Endpoints
 
-Check the api-gateway health endpoint through the ALB:
+Check the gateway's Spring Boot health endpoint over a local port-forward. Run this in one terminal:
 
 ```bash
-# Get the ALB URL
-ALB_URL=$(kubectl get ingress -n dev -o jsonpath='{.items[0].status.loadBalancer.ingress[0].hostname}')
-echo "ALB URL: http://${ALB_URL}"
+kubectl -n dev port-forward svc/api-gateway 18080:8080
+```
 
-# Test api-gateway health
-curl -s "http://${ALB_URL}/api/actuator/health" | jq .
+In another terminal, check the health endpoint and look up the frontend ALB hostname for the browser test. Press `Ctrl+C` in the first terminal when finished.
+
+```bash
+curl -fsS http://localhost:18080/actuator/health | jq .
+kubectl -n dev get ingress pharma-ui -o jsonpath='{.status.loadBalancer.ingress[0].hostname}{"\n"}'
 ```
 
 **Expected output:**
@@ -1686,11 +1703,11 @@ curl -s "http://${ALB_URL}/api/actuator/health" | jq .
 
 ### Step 5: Access the Full Application
 
-Open the ALB URL in your browser. The pharma-ui frontend should now be fully functional:
+Once the gateway is healthy, restore the `location /api/` proxy block in `frontend/nginx.conf` if you disabled it for the Module 6 frontend-only test. Push the change to `frontend/develop` and wait for Argo CD to finish the rollout. Then open the frontend ALB URL in your browser.
 
 1. Navigate to `http://<ALB_URL>/`
 2. You should see the login page
-3. Log in with the default credentials: `admin` / `changeme`
+3. Sign in with your lab account credentials.
 4. Navigate through the application — Drug Catalog, Inventory, Suppliers, etc.
 
 > **Why does it work now?**
@@ -1718,7 +1735,7 @@ kubectl get secrets -n dev
 kubectl get applications -n argocd
 
 # Check if ECR images exist
-aws ecr describe-images --repository-name api-gateway --region us-east-1 --query 'imageDetails[*].imageTags' --output table
+aws ecr describe-images --repository-name api-gateway --region ap-southeast-2 --query 'imageDetails[*].imageTags' --output table
 ```
 
 **Common issues and solutions:**

@@ -96,7 +96,7 @@ GitHub Actions provides context objects you can reference in your workflow:
 | `github.event_name` | `push` | What triggered the workflow |
 | `github.event.inputs.action` | `apply` | Values from `workflow_dispatch` form inputs |
 | `secrets.AWS_ACCESS_KEY_ID` | (hidden) | Repository secrets |
-| `vars.GH_ORG` | `zenpharma` | Repository variables |
+| `github.repository_owner` | `AneeshAS` | GitHub context |
 | `steps.<id>.outcome` | `success` | Result of a previous step |
 
 > **No tag needed** — this section is conceptual background, no code changes.
@@ -126,7 +126,7 @@ code ~/devops/zenpharma/infra/.github/workflows/terraform.yml
 name: Terraform Infrastructure
 
 # PR to main        → plan only
-# Push/merge to main → plan (auto) → approval gate → apply
+# Push/merge to main → plan → queue apply if TF_AUTO_APPLY is true
 # Manual dispatch    → plan, apply, or destroy dev environment
 
 on:
@@ -158,11 +158,11 @@ permissions:
 
 env:
   TF_VERSION: '1.15.6'
-  AWS_REGION: us-east-1
+  AWS_REGION: ap-southeast-2
 
 # Prevent parallel runs on the same branch — avoids state conflicts
 concurrency:
-  group: terraform-${{ github.ref }}
+  group: terraform-dev
   cancel-in-progress: false   # wait, don't cancel — safer for Terraform
 
 jobs:
@@ -208,7 +208,7 @@ jobs:
           terraform plan \
             -var="db_password=${{ secrets.DEV_DB_PASSWORD }}" \
             -var="jwt_secret=${{ secrets.DEV_JWT_SECRET }}" \
-            -var="github_org=${{ vars.GH_ORG }}" \
+            -var="github_org=${{ github.repository_owner }}" \
             -out=tfplan \
             -no-color
         continue-on-error: true
@@ -216,11 +216,6 @@ jobs:
       - name: Check plan status
         if: steps.plan.outcome == 'failure'
         run: exit 1
-
-      - name: Release state lock on failure
-        if: failure() || cancelled()
-        run: |
-          aws s3 rm s3://${{ vars.TF_STATE_BUCKET }}/envs/dev/terraform.tfstate.tflock || true
 
       - name: Upload plan file
         if: steps.plan.outcome == 'success'
@@ -236,7 +231,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: plan
     if: |
-      (github.ref == 'refs/heads/main' && github.event_name == 'push') ||
+      (github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.TF_AUTO_APPLY == 'true') ||
       (github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'apply')
     environment: dev   # ← pauses here and waits for manual approval
     defaults:
@@ -274,11 +269,6 @@ jobs:
             -no-color \
             tfplan
 
-      - name: Release state lock on failure
-        if: failure() || cancelled()
-        run: |
-          aws s3 rm s3://${{ vars.TF_STATE_BUCKET }}/envs/dev/terraform.tfstate.tflock || true
-
   # ── Destroy ───────────────────────────────────────────────────────────────
   destroy:
     name: Terraform Destroy
@@ -315,14 +305,9 @@ jobs:
           terraform destroy \
             -var="db_password=${{ secrets.DEV_DB_PASSWORD }}" \
             -var="jwt_secret=${{ secrets.DEV_JWT_SECRET }}" \
-            -var="github_org=${{ vars.GH_ORG }}" \
+            -var="github_org=${{ github.repository_owner }}" \
             -auto-approve \
             -no-color
-
-      - name: Release state lock on failure
-        if: failure() || cancelled()
-        run: |
-          aws s3 rm s3://${{ vars.TF_STATE_BUCKET }}/envs/dev/terraform.tfstate.tflock || true
 ```
 
 ### Step 3: Understanding the Workflow — Section by Section
@@ -365,11 +350,11 @@ permissions:
 
 ```yaml
 concurrency:
-  group: terraform-${{ github.ref }}
+  group: terraform-dev
   cancel-in-progress: false
 ```
 
-> **Why concurrency control?** Terraform modifies real infrastructure and uses a state file. If two workflows run `terraform apply` at the same time, they can corrupt the state file and create orphaned resources. The concurrency group ensures only one Terraform workflow runs per branch at a time.
+> **Why concurrency control?** Plan, apply, and destroy share one DEV state. The fixed `terraform-dev` group allows only one workflow run at a time across branches, and `cancel-in-progress: false` lets the active run finish.
 >
 > **Why `cancel-in-progress: false`?** Unlike build workflows where cancelling is fine, cancelling a running `terraform apply` mid-execution can leave infrastructure in a broken half-applied state. We set this to `false` so a new run **waits** for the previous one to finish instead of cancelling it.
 
@@ -391,20 +376,11 @@ concurrency:
         run: exit 1
 ```
 
-> **Why `continue-on-error: true` on plan, then check status separately?** This is a common pattern in GitHub Actions. If `terraform plan` fails (syntax error, missing variable, provider issue), we still want the subsequent steps to have a chance to run — specifically the "Release state lock on failure" step. If we let the plan step fail normally, GitHub Actions would skip all remaining steps, including the lock cleanup. By using `continue-on-error: true`, the job continues even if plan fails. We then explicitly check the plan outcome and fail the job ourselves.
+> The plan status check fails the job when the plan step reports a failure. The upload step runs only after a successful plan.
 
-#### State Lock Release on Failure
+#### Terraform State Locking
 
-```yaml
-      - name: Release state lock on failure
-        if: failure() || cancelled()
-        run: |
-          aws s3 rm s3://${{ vars.TF_STATE_BUCKET }}/envs/dev/terraform.tfstate.tflock || true
-```
-
-> **Why release the lock manually?** When Terraform uses S3 native locking (`use_lockfile = true`), it creates a `.tflock` file in S3 before modifying state. If the CI runner crashes, gets cancelled, or the apply step fails mid-execution, Terraform might not get a chance to release the lock. This step ensures the lock is always cleaned up on failure or cancellation, so subsequent runs are not blocked.
->
-> **Why `|| true` at the end?** If the lock file doesn't exist (because the failure happened before Terraform acquired the lock), the `aws s3 rm` command would fail. `|| true` prevents that failure from making the cleanup step itself fail.
+Terraform acquires and releases the S3 lock for the backend in `envs/dev/backend.tf`. If an interrupted run leaves a lock behind, use the checks in [LAB-12](LABS-TROUBLESHOOTING.md#lab-12-terraform-state-lock-stuck) before unlocking it. [Terraform state locking](https://developer.hashicorp.com/terraform/language/state/locking)
 
 #### Artifact Passing Between Jobs
 
@@ -435,7 +411,7 @@ concurrency:
   apply:
     needs: plan
     if: |
-      (github.ref == 'refs/heads/main' && github.event_name == 'push') ||
+      (github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.TF_AUTO_APPLY == 'true') ||
       (github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'apply')
     environment: dev
 ```
@@ -443,8 +419,8 @@ concurrency:
 The apply job has three important properties:
 
 1. **`needs: plan`** — Only runs after the plan job succeeds
-2. **`if:` condition** — Only runs on pushes to `main` (merge) or manual dispatch with `action: apply`. This prevents apply from running on pull requests — PRs only get a plan
-3. **`environment: dev`** — This is the approval gate. GitHub pauses the workflow and waits for a designated reviewer to approve before proceeding (we'll configure this in Section 2.4)
+2. **`if:` condition** — Queues Apply on a push to `main` when `TF_AUTO_APPLY` is `true`, or when you select `apply` in **Run workflow**. Pull requests run Plan only.
+3. **`environment: dev`** — GitHub waits for approval before running Apply when the `dev` environment has a **Required reviewers** rule. Section 2.4 shows how to configure it.
 
 ```yaml
       - name: Terraform Apply
@@ -512,7 +488,7 @@ git push origin main
 
 ## 2.3 Adding Secrets and Variables to GitHub
 
-Now that you've seen the workflow, you'll notice it references secrets like `${{ secrets.AWS_ACCESS_KEY_ID }}` and variables like `${{ vars.GH_ORG }}`. These need to be configured in GitHub before the workflow can run. GitHub provides two mechanisms: **Secrets** (encrypted, hidden in logs) and **Variables** (plaintext, visible in logs).
+Set the AWS and Terraform credentials as GitHub Actions secrets. GitHub supplies `github.repository_owner` automatically, which resolves to `AneeshAS` for this repo.
 
 ### Understanding Secrets vs. Variables
 
@@ -524,7 +500,7 @@ Now that you've seen the workflow, you'll notice it references secrets like `${{
 
 ### Step 1: Add Repository Secrets
 
-1. Go to your infra repository: `https://github.com/zenpharma/infra`
+1. Go to your infra repository: `https://github.com/AneeshAS/infra`
 2. Click **Settings** (you need admin access)
 3. In the left sidebar, expand **Secrets and variables** and click **Actions**
 4. You'll see two tabs at the top: **Secrets** and **Variables**
@@ -568,22 +544,14 @@ DEV_JWT_SECRET          Updated just now
 1. On the same page (**Settings** > **Secrets and variables** > **Actions**), click the **Variables** tab
 2. Click **New repository variable**
 
-**Variable 1: GH_ORG**
-- Name: `GH_ORG`
-- Value: Your GitHub username or organization name (e.g., `zenpharma`)
-- Click **Add variable**
+The S3 state bucket `zen-pharma-terraform-state-aneeshas` is configured in `envs/dev/backend.tf`.
 
-**Variable 2: TF_STATE_BUCKET**
-- Name: `TF_STATE_BUCKET`
-- Value: Your S3 bucket name from Module 1.4 (e.g., `zen-pharma-terraform-state-<your-name>`)
-- Click **Add variable**
+**TF_AUTO_APPLY (optional)**
 
-You should now see 2 variables listed:
+- Enter `TF_AUTO_APPLY` as the name and `true` as the value, then click **Add variable** to queue Apply after a successful Plan on a push to `main`. A merge that changes files covered by the workflow's path filters counts as a push.
+- With `false` or with the variable unset, those pushes run Plan only. To deploy manually, go to **Actions → Terraform Infrastructure → Run workflow**, select `main`, and choose **apply**.
+- For the approval demo, configure **Required reviewers** on the `dev` environment before enabling this variable. That rule produces the **Review deployments** prompt. Without it, a queued Apply can proceed as soon as Plan succeeds.
 
-```
-GH_ORG              zenpharma
-TF_STATE_BUCKET     zen-pharma-terraform-state-<your-name>
-```
 
 ### Step 3: Understand Environment-Scoped Secrets
 
@@ -595,20 +563,20 @@ GitHub also supports **environment-scoped secrets**. These are secrets that only
 
 ### Step 4: Verify Secrets Are Set
 
-There is no way to view secret values after creation — this is by design. To verify they work, we'll run the workflow in Section 2.5. For now, double-check that you see all 4 secrets and 2 variables listed correctly.
+There is no way to view secret values after creation — this is by design. To verify they work, we'll run the workflow in Section 2.5. For now, verify that all four secrets are listed. Check `TF_AUTO_APPLY` if you enabled it.
 
 ---
 
 ## 2.4 Enable Branch Protection and Approval Process
 
-Right now, anyone can push directly to `main`, which triggers an immediate apply. That's dangerous — a typo could destroy production infrastructure. We need two safety layers:
+Anyone with write access can push directly to an unprotected `main` branch. A matching push runs Plan and can queue Apply when `TF_AUTO_APPLY` is `true`. The approval demo uses two controls:
 
 1. **Branch protection** — Prevent direct pushes to `main`; require pull requests with passing checks
 2. **Environment approval** — Require a human to approve before `terraform apply` runs
 
 ### Step 1: Protect the Main Branch
 
-1. Go to your infra repository: `https://github.com/<your-username>/infra`
+1. Go to your infra repository: `https://github.com/AneeshAS/infra`
 2. Click **Settings**
 3. In the left sidebar, click **Branches** (under "Code and automation")
 4. Click **Add branch ruleset** (or **Add classic branch protection rule** if rulesets aren't available)
@@ -650,7 +618,7 @@ Right now, anyone can push directly to `main`, which triggers an immediate apply
 
 GitHub Environments provide **deployment protection rules** — most importantly, required reviewers. When a workflow job references an environment, it pauses and waits for an approved reviewer to click "Approve" before continuing.
 
-1. Go to your infra repository: `https://github.com/zenpharma/infra`
+1. Go to your infra repository: `https://github.com/AneeshAS/infra`
 2. Click **Settings**
 3. In the left sidebar, click **Environments** (under "Code and automation")
 4. Click **New environment**
@@ -687,7 +655,7 @@ Now that branch protection and environment approval are configured, here is the 
 
 5. Merge the PR
    └── GitHub triggers: push event (merge commit on main)
-   └── Workflow runs: Plan job re-runs → Apply job starts
+   └── Workflow runs: Plan re-runs → Apply queues if TF_AUTO_APPLY is true
    └── Apply job pauses: "Waiting for review — dev environment"
 
 6. Environment Approval
@@ -736,7 +704,7 @@ Add a comment at the top of the file:
 locals {
   project = "pharma"
   env     = "dev"
-  region  = "us-east-1"
+  region  = "ap-southeast-2"
 }
 ...
 ```
@@ -763,7 +731,7 @@ gh pr create \
 
 **Option B — GitHub Web UI:**
 
-1. Go to `https://github.com/zenpharma/infra`
+1. Go to `https://github.com/AneeshAS/infra`
 2. You'll see a yellow banner: "feat/trigger-ci had recent pushes — Compare & pull request"
 3. Click **Compare & pull request**
 4. Title: `ci: trigger initial terraform CI pipeline`
@@ -788,7 +756,7 @@ gh pr create \
 Plan: XX to add, 0 to change, 0 to destroy.
 ```
 
-> **Note:** The apply job will NOT run at this point — it only runs on pushes to `main`, not on pull requests. The PR only triggers the plan.
+> **Note:** The pull request triggers Plan only.
 
 6. Once the plan succeeds, the PR check shows: **Terraform Plan — passed**
 
@@ -802,7 +770,7 @@ Plan: XX to add, 0 to change, 0 to destroy.
 
 ### Step 7: Watch Plan and Apply on Main
 
-After merging, the push to `main` triggers the workflow again:
+After merging a change covered by the path filters, the push to `main` triggers the workflow again. For the approval demo below, set the `TF_AUTO_APPLY` repository variable to `true` and configure a required reviewer on `dev`.
 
 1. Go to the **Actions** tab in your repository
 2. You should see a new workflow run triggered by the merge
@@ -811,6 +779,8 @@ After merging, the push to `main` triggers the workflow again:
    - **Terraform Apply** — Waiting for environment approval
 
 4. The apply job shows: **Waiting for review — dev**
+
+If Plan succeeds and Apply shows **Skipped**, check `TF_AUTO_APPLY` under **Settings → Secrets and variables → Actions → Variables**. You can also use **Run workflow** on `main` with **apply** to request a deployment without another merge.
 
 ### Step 8: Approve and Apply
 
@@ -870,7 +840,7 @@ When you're done working or want to save costs, you can tear down all infrastruc
 
 ### Step 1: Navigate to the Workflow
 
-1. Go to your infra repository: `https://github.com/zenpharma/infra`
+1. Go to your infra repository: `https://github.com/AneeshAS/infra`
 2. Click the **Actions** tab
 3. In the left sidebar, click **Terraform Infrastructure** (your workflow name)
 
@@ -909,13 +879,13 @@ After the destroy completes, verify in the AWS Console:
 
 ```bash
 # Check no EKS clusters remain
-aws eks list-clusters --region us-east-1
+aws eks list-clusters --region ap-southeast-2
 
 # Check no RDS instances remain
-aws rds describe-db-instances --region us-east-1 --query 'DBInstances[].DBInstanceIdentifier'
+aws rds describe-db-instances --region ap-southeast-2 --query 'DBInstances[].DBInstanceIdentifier'
 
 # Check no VPCs remain (besides the default VPC)
-aws ec2 describe-vpcs --region us-east-1 --query 'Vpcs[?Tags]'
+aws ec2 describe-vpcs --region ap-southeast-2 --query 'Vpcs[?Tags]'
 ```
 
 All should return empty results (except the default VPC which always exists).
@@ -943,13 +913,13 @@ Let's recap all the protections preventing accidental destruction:
 | What We Configured | Details |
 |-------------------|---------|
 | **GitHub Secrets** | AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, DEV_DB_PASSWORD, DEV_JWT_SECRET |
-| **GitHub Variables** | GH_ORG (org name), TF_STATE_BUCKET (S3 bucket name) |
-| **Terraform Workflow** | 3 jobs: Plan (on every push/PR), Apply (on merge to main + approval), Destroy (manual + confirmation) |
-| **Concurrency Control** | One Terraform run per branch at a time, no cancellation |
+| **GitHub Variables** | Optional `TF_AUTO_APPLY` |
+| **Terraform Workflow** | Plan on matching pushes and PRs. Apply on a matching push to `main` with `TF_AUTO_APPLY=true` or a manual run. Destroy by manual run with confirmation. |
+| **Concurrency Control** | One active Terraform workflow for DEV state across branches |
 | **Artifact Passing** | Plan file uploaded by plan job, downloaded by apply job |
 | **Branch Protection** | Required PRs (0 approvals — solo-friendly), no direct pushes to main |
 | **Environment Approval** | `dev` environment with required reviewer before apply/destroy (the real safety gate) |
-| **State Lock Cleanup** | Automatic lock release on failure or cancellation |
+| **State Locking** | Terraform manages the S3 lock for the DEV backend |
 
 | Tag | Repos |
 |-----|-------|

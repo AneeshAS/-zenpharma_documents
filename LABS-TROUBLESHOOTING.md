@@ -16,7 +16,7 @@ Tag the current state of all four repositories. If anything goes wrong, one comm
 ```bash
 # Run once before starting any lab
 for repo in infra frontend backend gitops; do
-  cd /Users/ravdsun/devops/zenpharma/$repo
+  cd ~/devops/zenpharma/$repo
 
   # Commit any uncommitted changes (so the tag is clean)
   git add -A
@@ -35,7 +35,7 @@ done
 
 ```bash
 for repo in infra frontend backend gitops; do
-  cd /Users/ravdsun/devops/zenpharma/$repo
+  cd ~/devops/zenpharma/$repo
   git push origin v1.0-stable
   cd -
 done
@@ -49,7 +49,7 @@ If a lab leaves things in an unrecoverable state, run this for the affected repo
 
 ```bash
 # Replace <repo> with: infra | frontend | backend | gitops
-cd /Users/ravdsun/devops/zenpharma/<repo>
+cd ~/devops/zenpharma/<repo>
 
 git fetch --tags
 git reset --hard v1.0-stable
@@ -154,7 +154,7 @@ replicaCount: 2    # only way to make this stick
 Simulate a bad deployment by pushing a nonexistent image tag to the gitops dev values file.
 
 ```bash
-cd /Users/ravdsun/devops/zenpharma/gitops
+cd ~/devops/zenpharma/gitops
 
 # Record the current good tag (you'll need it)
 GOOD_TAG=$(grep "tag:" envs/dev/values-pharma-ui.yaml | awk '{print $2}')
@@ -187,7 +187,7 @@ kubectl describe pod -n dev -l app.kubernetes.io/name=pharma-ui | grep -A8 "Even
 **Option A — Git revert (preferred):**
 
 ```bash
-cd /Users/ravdsun/devops/zenpharma/gitops
+cd ~/devops/zenpharma/gitops
 git revert HEAD --no-edit
 git push origin main
 # ArgoCD detects the revert and deploys the previous good image within 3 minutes
@@ -229,7 +229,7 @@ kubectl get pods -n dev -l app.kubernetes.io/name=pharma-ui
 ### Break It
 
 ```bash
-cd /Users/ravdsun/devops/zenpharma/gitops
+cd ~/devops/zenpharma/gitops
 
 # Set wrong tag for api-gateway
 sed -i '' "s/tag: .*/tag: sha-notexist/" envs/dev/values-api-gateway.yaml
@@ -257,7 +257,7 @@ kubectl describe pod -n dev -l app.kubernetes.io/name=api-gateway
 # Step 3 — What image is being pulled? Is the ECR URL correct?
 kubectl get pod -n dev -l app.kubernetes.io/name=api-gateway \
   -o jsonpath='{.items[0].spec.containers[0].image}'
-# You will see: <account>.dkr.ecr.us-east-1.amazonaws.com/api-gateway:sha-notexist
+# You will see: 810995309001.dkr.ecr.ap-southeast-2.amazonaws.com/api-gateway:sha-notexist
 
 # Step 4 — Does the tag actually exist in ECR?
 aws ecr list-images --repository-name api-gateway \
@@ -268,7 +268,7 @@ aws ecr list-images --repository-name api-gateway \
 ### Fix It
 
 ```bash
-cd /Users/ravdsun/devops/zenpharma/gitops
+cd ~/devops/zenpharma/gitops
 
 # Restore the last good tag from git history
 git revert HEAD --no-edit
@@ -610,7 +610,7 @@ curl -s -o /dev/null -w "%{http_code}" http://$NEW_ALB/
 Add a fake (not real) AWS access key pattern to a test file in the backend repo:
 
 ```bash
-cd /Users/ravdsun/devops/zenpharma/backend
+cd ~/devops/zenpharma/backend
 
 # Create a test file that contains a fake AWS credential pattern
 # This is NOT a real key — it just matches the regex pattern
@@ -647,7 +647,7 @@ git push origin develop
 ### Fix It
 
 ```bash
-cd /Users/ravdsun/devops/zenpharma/backend
+cd ~/devops/zenpharma/backend
 
 # Remove the offending file
 git rm api-gateway/src/test/resources/fake-test.properties
@@ -688,7 +688,7 @@ git push origin develop --force
 Remove the HPA (HorizontalPodAutoscaler) for pharma-ui from the gitops Helm chart values — ArgoCD will delete it from the cluster.
 
 ```bash
-cd /Users/ravdsun/devops/zenpharma/gitops
+cd ~/devops/zenpharma/gitops
 
 # Check if HPA exists
 kubectl get hpa -n dev
@@ -726,7 +726,7 @@ kubectl get hpa -n dev
 Restore the HPA by reverting the values change:
 
 ```bash
-cd /Users/ravdsun/devops/zenpharma/gitops
+cd ~/devops/zenpharma/gitops
 git revert HEAD --no-edit
 git push origin main
 ```
@@ -777,7 +777,7 @@ exit
 Change the security context to `readOnlyRootFilesystem: false` in the gitops values file and see if an exec can now write to disk:
 
 ```bash
-cd /Users/ravdsun/devops/zenpharma/gitops
+cd ~/devops/zenpharma/gitops
 
 # Edit envs/dev/values-pharma-ui.yaml
 # Find securityContext block and change:
@@ -793,7 +793,7 @@ After ArgoCD syncs, exec in and try writing to filesystem — it will succeed.
 ### Fix It
 
 ```bash
-cd /Users/ravdsun/devops/zenpharma/gitops
+cd ~/devops/zenpharma/gitops
 git revert HEAD --no-edit
 git push origin main
 ```
@@ -819,7 +819,7 @@ git push origin main
 Change the readiness probe path for api-gateway to a nonexistent endpoint:
 
 ```bash
-cd /Users/ravdsun/devops/zenpharma/gitops
+cd ~/devops/zenpharma/gitops
 
 # Open envs/dev/values-api-gateway.yaml
 # Find the readinessProbe section and change the path:
@@ -866,7 +866,7 @@ curl -s -o /dev/null -w "%{http_code}" http://$ALB_URL/api/actuator/health
 ### Fix It
 
 ```bash
-cd /Users/ravdsun/devops/zenpharma/gitops
+cd ~/devops/zenpharma/gitops
 git revert HEAD --no-edit
 git push origin main
 ```
@@ -890,75 +890,36 @@ kubectl get pods -n dev -l app.kubernetes.io/name=api-gateway
 ## LAB-12: Terraform State Lock Stuck
 
 **Interview Q:** Q11 — CI/CD pipeline end-to-end  
-**Concept:** When a Terraform pipeline is cancelled mid-run, it leaves a `.tflock` file in S3. Subsequent runs fail with "lock already acquired." You must delete the lock file manually.  
-**Time:** ~10 minutes
+**Concept:** The DEV S3 backend uses `use_lockfile = true`. Terraform takes the lock to prevent concurrent state changes. An interrupted operation can leave a lock behind.
 
----
+### Check for the Current Lock
 
-### Break It
-
-Manually create a fake lock file in S3 — simulating a cancelled pipeline leaving a lock behind.
+Check the [Terraform workflow runs](https://github.com/AneeshAS/infra/actions/workflows/terraform.yml) and any local Terraform sessions using the DEV backend. Use this read-only command to see whether the lock object exists.
 
 ```bash
-# Create a fake lock file
-echo '{"ID":"fake-lock-for-lab","Operation":"OperationTypeApply"}' > /tmp/fake.tflock
-
-# Upload it to the S3 state location
-aws s3 cp /tmp/fake.tflock \
-  s3://zen-pharma-terraform-state-ravdy/envs/dev/terraform.tfstate.tflock
-
-echo "Fake lock created"
+aws s3api list-objects-v2 \
+  --region ap-southeast-2 \
+  --bucket zen-pharma-terraform-state-aneeshas \
+  --expected-bucket-owner 810995309001 \
+  --prefix envs/dev/terraform.tfstate.tflock \
+  --query 'Contents[].{Key:Key,LastModified:LastModified}' \
+  --output json
 ```
 
-Now try to run Terraform locally to see the error:
+If the command succeeds with an empty result, skip the unlock. If it returns an S3 error, first verify your AWS identity and backend configuration.
+
+### Recover From a Confirmed Stale Lock
+
+If Terraform reports a lock from your own operation and you have confirmed that operation ended without releasing it, run the following from the DEV Terraform directory. Enter the lock ID from Terraform’s error when prompted. [Terraform state locking](https://developer.hashicorp.com/terraform/language/state/locking)
 
 ```bash
-cd /Users/ravdsun/devops/zenpharma/infra/envs/dev
-
-# Initialize
+cd ~/devops/zenpharma/infra/envs/dev
 terraform init
-
-# Attempt a plan — should fail on lock
-terraform plan
-# Expected error:
-# "Error: Error acquiring the state lock"
-# "Lock Info: ID: fake-lock-for-lab"
-# "Operation: OperationTypeApply"
+read -r -p 'Lock ID from the Terraform error: ' LOCK_ID
+terraform force-unlock "$LOCK_ID"
 ```
 
-### Observe It
-
-```bash
-# Verify the lock file exists in S3
-aws s3 ls s3://zen-pharma-terraform-state-ravdy/envs/dev/ | grep tflock
-# Expected: terraform.tfstate.tflock listed
-
-# In a real scenario, check if any pipeline is actually running first
-# If a pipeline is in progress, DO NOT delete the lock — wait for it to finish
-# Only delete if you're certain no pipeline is mid-run
-```
-
-### Fix It
-
-```bash
-# Remove the stuck lock file
-aws s3 rm s3://zen-pharma-terraform-state-ravdy/envs/dev/terraform.tfstate.tflock
-
-# Verify it is gone
-aws s3 ls s3://zen-pharma-terraform-state-ravdy/envs/dev/ | grep tflock
-# Expected: no output (file is gone)
-
-# Now terraform plan should work
-terraform plan
-# Expected: plan completes without lock error
-```
-
-### What You Practised
-
-- Created and diagnosed a stuck Terraform state lock
-- Understood the S3 native locking mechanism (`use_lockfile = true` creates `.tflock` files)
-- Practised the safe recovery: check if a pipeline is running → then delete the lock
-- Can answer: *"We use S3 native state locking with `use_lockfile = true`. If a pipeline crashes mid-run it leaves a `.tflock` file. We remove it with `aws s3 rm` after confirming no other run is in progress"*
+Retry the original Terraform operation after the unlock succeeds. [Terraform force-unlock](https://developer.hashicorp.com/terraform/cli/commands/force-unlock)
 
 ---
 
@@ -968,7 +929,7 @@ Run this to bring every repo back to the tagged stable state:
 
 ```bash
 for repo in infra frontend backend gitops; do
-  cd /Users/ravdsun/devops/zenpharma/$repo
+  cd ~/devops/zenpharma/$repo
   echo "=== Restoring $repo ==="
   git fetch --tags
   git reset --hard v1.0-stable
@@ -1016,4 +977,4 @@ kubectl get externalsecret -n dev
 | LAB-09 | Q21 prune | "Disabled HPA in values file — ArgoCD pruned it from the cluster within 3 minutes of the git push" |
 | LAB-10 | Q16, Q19 security | "Exec'd into the Nginx container and tried to write to the filesystem — got read-only file system error" |
 | LAB-11 | Q19, Q28 probe | "Changed readiness probe to /BROKEN path — pod showed 0/1 Running, ALB returned 502 for /api/*" |
-| LAB-12 | Q11 pipeline | "Created a fake .tflock file in S3 — Terraform failed with lock error. Removed it, plan succeeded" |
+| LAB-12 | Q11 pipeline | Checked whether the DEV state was locked and identified when to use `terraform force-unlock` |

@@ -86,7 +86,7 @@ gh --version
 > **Tag: `module-1.3-ssh-auth`** (no code change — config only)
 
 ### 1.4 Create S3 Bucket for Terraform State
-- Create S3 bucket: `zen-pharma-terraform-state-<your-name>`
+- Create S3 bucket: `zen-pharma-terraform-state-aneeshas`
 - Enable versioning on the bucket
 - Explain why remote state matters (team collaboration, locking, disaster recovery)
 
@@ -151,7 +151,7 @@ gh --version
 
 ### 1.9 Verify and Explore Infrastructure
 - Verify in AWS Console: VPC, EKS, RDS, ECR, IAM roles
-- Configure kubectl: `aws eks update-kubeconfig --name pharma-dev --region us-east-1`
+- Configure kubectl: `aws eks update-kubeconfig --name pharma-dev-cluster --region ap-southeast-2`
 - Run `kubectl get nodes` to verify cluster access
 - **Explain:** how `aws eks get-token` works under the hood
 
@@ -226,7 +226,7 @@ gh --version
 
 ### 3.1 Recreate Infrastructure
 - Re-run Terraform apply (via GitHub Actions or locally)
-- Configure kubectl: `aws eks update-kubeconfig --name pharma-dev-cluster --region us-east-1`
+- Configure kubectl: `aws eks update-kubeconfig --name pharma-dev-cluster --region ap-southeast-2`
 - Verify: `kubectl get nodes`
 
 ### 3.2 Add Bootstrap Scripts to the Infra Repo

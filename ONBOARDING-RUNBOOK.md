@@ -61,15 +61,15 @@ ZenPharma is a pharmaceutical microservices platform. It consists of a React fro
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                           GitHub (4 Repositories)                           │
 │                                                                             │
-│   zenpharma/infra     zenpharma/frontend    zenpharma/backend               │
+│   AneeshAS/infra     AneeshAS/frontend    AneeshAS/backend               │
 │   (Terraform)         (React pharma-ui)     (8 Java services)               │
 │                                                                             │
-│   zenpharma/gitops    ← source of truth for what runs in Kubernetes         │
+│   AneeshAS/gitops    ← source of truth for what runs in Kubernetes         │
 └───────┬───────────────────────┬──────────────────────────────────────────────┘
         │ GitHub Actions CI/CD  │ ArgoCD polls gitops
         ▼                       ▼
 ┌───────────────────────────────────────────────────────────────────────────────┐
-│                            AWS — us-east-1                                    │
+│                            AWS — ap-southeast-2                                    │
 │                                                                               │
 │  ┌─────────────────────────────────────────────────────┐                      │
 │  │  VPC  10.0.0.0/16                                   │                      │
@@ -124,13 +124,13 @@ The platform is split across four GitHub repositories. Each has a distinct respo
 ```
 GitHub Organisation: zenpharma
 │
-├── zenpharma/infra       ← Terraform — creates ALL AWS infrastructure
-├── zenpharma/frontend    ← React app (pharma-ui) + its CI/CD pipeline
-├── zenpharma/backend     ← All 8 Java microservices + their CI/CD pipelines
-└── zenpharma/gitops      ← Kubernetes config — source of truth for what is deployed
+├── AneeshAS/infra       ← Terraform — creates ALL AWS infrastructure
+├── AneeshAS/frontend    ← React app (pharma-ui) + its CI/CD pipeline
+├── AneeshAS/backend     ← All 8 Java microservices + their CI/CD pipelines
+└── AneeshAS/gitops      ← Kubernetes config — source of truth for what is deployed
 ```
 
-### zenpharma/infra
+### AneeshAS/infra
 
 Provisions all AWS infrastructure using Terraform. No manual AWS console clicks — everything is code.
 
@@ -159,7 +159,7 @@ infra/
     └── ...
 ```
 
-### zenpharma/frontend
+### AneeshAS/frontend
 
 The React application and its complete CI/CD pipeline.
 
@@ -175,7 +175,7 @@ frontend/
     └── promote-prod-pharma-ui.yml ← manual: promote QA image to prod
 ```
 
-### zenpharma/backend
+### AneeshAS/backend
 
 All 8 Java Spring Boot microservices in a monorepo, with a reusable CI pipeline.
 
@@ -200,7 +200,7 @@ backend/
     └── promote-prod.yml      ← manual: promote any service from QA to prod
 ```
 
-### zenpharma/gitops
+### AneeshAS/gitops
 
 This is not an application repo — it contains only Kubernetes configuration. ArgoCD watches this repo and deploys whatever is in it.
 
@@ -249,7 +249,7 @@ gitops/
 
 | Layer | Technology | Purpose |
 |---|---|---|
-| Cloud | AWS (us-east-1) | All infrastructure |
+| Cloud | AWS (ap-southeast-2) | All infrastructure |
 | Infrastructure as Code | Terraform ≥ 1.11 | Provision AWS resources |
 | Container Orchestration | EKS (Kubernetes 1.33) | Run all services |
 | Container Registry | Amazon ECR | Store Docker images |
@@ -351,12 +351,10 @@ pharma-dev-alb-controller-role  ← assumed by AWS Load Balancer Controller pod
 ### S3 — Terraform State
 
 ```
-Bucket:  zen-pharma-terraform-state-ravdy
+Bucket:  zen-pharma-terraform-state-aneeshas
 Keys:
   envs/dev/terraform.tfstate
-  envs/dev/terraform.tfstate.tflock   ← S3 native lock (created during apply)
-  envs/qa/terraform.tfstate
-  envs/prod/terraform.tfstate
+  envs/dev/terraform.tfstate.tflock   ← S3 native lock (present while Terraform holds the lock)
 ```
 
 ---
@@ -370,7 +368,7 @@ The environment was not created by hand. It was built in two phases:
 A merge to `main` in the infra repo triggers the terraform pipeline:
 
 ```
-Push to main in zenpharma/infra
+Push to main in AneeshAS/infra
   │
   ▼
 GitHub Actions: terraform.yml
@@ -446,7 +444,7 @@ Understanding this flow is the most important thing for a new joinee. This is ho
        ├── AWS credentials via OIDC (no static keys)
        ├── Docker build → image tagged: sha-a3f9b21
        ├── Trivy scan (HIGH/CRITICAL CVEs reported)
-       ├── Push to ECR: 873135413040.dkr.ecr.us-east-1.amazonaws.com/auth-service:sha-a3f9b21
+       ├── Push to ECR: 810995309001.dkr.ecr.ap-southeast-2.amazonaws.com/auth-service:sha-a3f9b21
        ├── Cosign sign (keyless — GitHub OIDC → Fulcio → Rekor)
        └── Update gitops: envs/dev/values-auth-service.yaml
               image.tag: sha-a3f9b21
@@ -501,7 +499,7 @@ ArgoCD Application: pharma-ui-dev
 ▼  (renders Helm chart with values, applies to cluster)
 │
 Kubernetes: Deployment/pharma-ui in namespace dev
-  image: 873135413040.dkr.ecr.us-east-1.amazonaws.com/pharma-ui:sha-a3f9b21
+  image: 810995309001.dkr.ecr.ap-southeast-2.amazonaws.com/pharma-ui:sha-a3f9b21
 ```
 
 ### ArgoCD Application File
@@ -519,7 +517,7 @@ spec:
   project: pharma
 
   source:
-    repoURL: https://github.com/zenpharma/gitops.git
+    repoURL: https://github.com/AneeshAS/gitops.git
     targetRevision: HEAD
     path: helm-charts
     helm:
@@ -658,7 +656,7 @@ Created by Terraform during apply. Contain the actual runtime values.
 pharma-dev-db-secret:
   username: pharmaadmin
   password: <from DEV_DB_PASSWORD GitHub secret>
-  host: pharma-dev-postgres.xxx.us-east-1.rds.amazonaws.com
+  host: pharma-dev-postgres.xxx.ap-southeast-2.rds.amazonaws.com
   port: 5432
   dbname: pharmadb
 
@@ -736,7 +734,7 @@ aws sso login --profile zenpharma-dev
 
 # 2. Pull the kubeconfig
 aws eks update-kubeconfig \
-  --region us-east-1 \
+  --region ap-southeast-2 \
   --name pharma-dev-cluster \
   --alias dev
 
@@ -753,7 +751,7 @@ kubectl get pods -n dev
 ```bash
 kubectl get ingress -n dev
 # The ADDRESS column shows the ALB DNS name
-# Example: pharma-dev-xxx.us-east-1.elb.amazonaws.com
+# Example: pharma-dev-xxx.ap-southeast-2.elb.amazonaws.com
 ```
 
 Open that URL in a browser — you should see the pharma-ui login page.  
@@ -849,11 +847,10 @@ kubectl run debug --rm -it --image=postgres:15-alpine -n dev -- \
 # Check what's in the current state
 cd infra/envs/dev
 terraform init
-terraform show
-
-# If the S3 state lock is stuck (from a cancelled pipeline)
-aws s3 rm s3://zen-pharma-terraform-state-ravdy/envs/dev/terraform.tfstate.tflock
+terraform state list
 ```
+
+If Terraform reports a stale lock, follow [LAB-12](LABS-TROUBLESHOOTING.md#lab-12-terraform-state-lock-stuck).
 
 ### Force-Refresh a Secret
 
@@ -910,31 +907,28 @@ kubectl rollout undo deployment/auth-service -n dev
 ## Quick Reference Card
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                 ZenPharma Quick Reference                   │
-├─────────────────────────────────────────────────────────────┤
-│ Cluster        pharma-dev-cluster  (us-east-1)              │
-│ State bucket   zen-pharma-terraform-state-ravdy             │
-│ DB             pharmadb / pharmaadmin  (private RDS)        │
-│ Namespaces     dev, qa, prod, argocd, external-secrets      │
-│ Image format   sha-<7chars>  e.g. sha-a3f9b21              │
-│ ECR base       873135413040.dkr.ecr.us-east-1.amazonaws.com│
-├─────────────────────────────────────────────────────────────┤
-│ Check pods       kubectl get pods -n dev                    │
-│ Check ArgoCD     kubectl get applications -n argocd         │
-│ Check secrets    kubectl get externalsecret -n dev          │
-│ Get app URL      kubectl get ingress -n dev                 │
-│ Get ArgoCD pwd   kubectl get secret argocd-initial-admin-   │
-│                  secret -n argocd -o jsonpath=              │
-│                  '{.data.password}' | base64 -d             │
-│ Release TF lock  aws s3 rm s3://zen-pharma-terraform-       │
-│                  state-ravdy/envs/dev/terraform.tfstate.    │
-│                  tflock                                     │
-├─────────────────────────────────────────────────────────────┤
-│ Repos                                                       │
-│   zenpharma/infra     → Terraform (AWS infra)              │
-│   zenpharma/frontend  → pharma-ui (React)                  │
-│   zenpharma/backend   → 8 Java microservices               │
-│   zenpharma/gitops    → K8s config (source of truth)       │
-└─────────────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────┐
+│                 ZenPharma Quick Reference                         │
+├───────────────────────────────────────────────────────────────────┤
+│ Cluster        pharma-dev-cluster  (ap-southeast-2)               │
+│ State bucket   zen-pharma-terraform-state-aneeshas                │
+│ DB             pharmadb / pharmaadmin  (private RDS)              │
+│ Namespaces     dev, qa, prod, argocd, external-secrets            │
+│ Image format   sha-<7chars>  e.g. sha-a3f9b21                     │
+│ ECR base       810995309001.dkr.ecr.ap-southeast-2.amazonaws.com  │
+├───────────────────────────────────────────────────────────────────┤
+│ Check pods       kubectl get pods -n dev                          │
+│ Check ArgoCD     kubectl get applications -n argocd               │
+│ Check secrets    kubectl get externalsecret -n dev                │
+│ Get app URL      kubectl get ingress -n dev                       │
+│ Get ArgoCD pwd   kubectl get secret argocd-initial-admin-         │
+│                  secret -n argocd -o jsonpath=                    │
+│                  '{.data.password}' | base64 -d                   │
+├───────────────────────────────────────────────────────────────────┤
+│ Repos                                                             │
+│   AneeshAS/infra     → Terraform (AWS infra)                      │
+│   AneeshAS/frontend  → pharma-ui (React)                          │
+│   AneeshAS/backend   → 8 Java microservices                       │
+│   AneeshAS/gitops    → K8s config (source of truth)               │
+└───────────────────────────────────────────────────────────────────┘
 ```

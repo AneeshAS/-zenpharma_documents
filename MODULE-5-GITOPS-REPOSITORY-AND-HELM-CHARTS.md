@@ -238,7 +238,7 @@ spec:
         runAsNonRoot: true
       containers:
         - name: pharma-ui
-          image: 873135413040.dkr.ecr.us-east-1.amazonaws.com/pharma-ui:sha-b8aa312
+          image: 810995309001.dkr.ecr.ap-southeast-2.amazonaws.com/pharma-ui:latest
           securityContext:
             readOnlyRootFilesystem: true
           ports:
@@ -294,7 +294,7 @@ Let's walk through each section of this Deployment manifest:
 
 **`containers`** — The container specification:
 - `securityContext.readOnlyRootFilesystem: true` (container level) — the container's filesystem is read-only. Attackers cannot write malware or modify application binaries. This is why we need the volume mounts below.
-- `image` — the ECR image URL with a Git SHA tag (not `latest`). SHA tags ensure you always know exactly which code version is deployed.
+- `image` — the ECR image URL. This manual example uses `latest`, which the frontend workflow publishes alongside a commit-specific SHA tag. The Helm deployment in Module 6 uses the SHA tag to identify the exact version.
 - `ports` — declares that the container listens on port 80 (Nginx). This is informational for humans and tools; it does not open the port.
 - `resources` — **requests** are the guaranteed minimum (the scheduler uses these to place pods on nodes); **limits** are the maximum allowed (exceeding memory limits causes OOMKill, exceeding CPU causes throttling). We specify both to prevent a single pod from consuming all node resources and starving other pods.
 
@@ -432,7 +432,7 @@ kubectl get svc -n dev
 kubectl get ingress -n dev
 ```
 
-> **Note:** The pod will likely show `ImagePullBackOff` or `ErrImagePull` if you haven't run the CI pipeline yet (Module 6). That's expected — the ECR repository may not have the `sha-b8aa312` image tag yet. The point of this exercise is to understand the manifest structure and see how `kubectl apply` works. We'll clean these up before deploying through ArgoCD.
+> **Note:** The pod can show `ImagePullBackOff` or `ErrImagePull` until the first successful frontend CI run publishes the image to this ECR repository. This exercise shows the manifest structure and how `kubectl apply` works. You'll remove these resources before deploying through Argo CD.
 
 ### Step 8: Clean Up Raw Manifests
 
@@ -629,11 +629,11 @@ terminationGracePeriodSeconds: 30
 
 Let's walk through each section:
 
-**`image`** — The container image to deploy. `repository` is empty by default because every service provides its own ECR URL. `tag: "latest"` is a safe default but every service overrides this with a specific Git SHA tag (e.g., `sha-b8aa312`) set by the CI pipeline.
+**`image`** — The container image to deploy. `repository` is empty by default because every service provides its own ECR URL. `tag: "latest"` is a safe default but every service overrides this with a specific Git SHA tag (for example, `sha-abc1234`) set by the CI pipeline.
 
 **`fullnameOverride`** — Empty by default. Each service sets this (e.g., `pharma-ui`, `api-gateway`) to get clean Kubernetes resource names. Without it, Helm generates names like `release-name-pharma-service`, which is ugly and hard to reference.
 
-**`serviceAccount`** — Kubernetes ServiceAccounts are identities for pods. `create: true` means Helm creates one per service. Backend services annotate it with an IAM role ARN for IRSA (IAM Roles for Service Accounts), which lets pods access AWS resources like Secrets Manager without hardcoding credentials.
+**`serviceAccount`** — Kubernetes ServiceAccounts are identities for pods. `create: true` means Helm creates one per service. The chart can add an IAM role ARN when a pod needs AWS access through IRSA. In this lab, ESO uses IRSA and the applications read the Kubernetes Secrets it creates.
 
 **`podSecurityContext`** and **`securityContext`** — Security hardening:
 
@@ -1080,10 +1080,10 @@ ServiceAccounts are Kubernetes identities for pods. The key feature is the annot
 
 ```yaml
 annotations:
-  eks.amazonaws.com/role-arn: arn:aws:iam::873135413040:role/pharma-dev-eks-role
+  eks.amazonaws.com/role-arn: <role-arn-for-this-service-account>
 ```
 
-When a ServiceAccount has this annotation, AWS automatically injects temporary IAM credentials into the pod. The pod can then access AWS resources (like Secrets Manager) without hardcoding access keys. This is the recommended way to give EKS pods AWS permissions.
+Use the annotation when Terraform has created an IAM role that trusts this exact Kubernetes ServiceAccount. In this lab, ESO uses its own IRSA role for AWS Secrets Manager. Pharma UI and API Gateway values can leave `serviceAccount.annotations` empty because their configuration and secrets come from Kubernetes.
 
 ### Step 2: Commit and Push
 
@@ -1115,8 +1115,9 @@ Create `envs/dev/values-pharma-ui.yaml`:
 replicaCount: 1
 fullnameOverride: pharma-ui
 image:
-  repository: 873135413040.dkr.ecr.us-east-1.amazonaws.com/pharma-ui
-  tag: sha-b8aa312
+  repository: 810995309001.dkr.ecr.ap-southeast-2.amazonaws.com/pharma-ui
+  # Frontend CI replaces this placeholder after the first successful ECR push.
+  tag: sha-pending
   pullPolicy: Always
 service:
   type: ClusterIP
@@ -1191,7 +1192,7 @@ Let's compare this to the defaults and understand why each value is different:
 
 **`fullnameOverride: pharma-ui`** — All Kubernetes resources for this service will be named `pharma-ui` (Deployment, Service, ConfigMap, ServiceAccount). Without this, they'd be named something like `dev-pharma-service`, which is meaningless.
 
-**`image.repository` and `image.tag`** — Points to the ECR repository created in Module 1. The tag `sha-b8aa312` is a Git commit SHA set by the CI pipeline (Module 4). Using SHA tags instead of `latest` ensures you always know exactly which code is deployed.
+**`image.repository` and `image.tag`** — Use the lab ECR repository and a tag published there. The first successful CI run replaces the initial `sha-pending` placeholder with its own `sha-<commit>` tag. Wait until the published tag is committed to `AneeshAS/gitops:main` before applying the DEV Application in Module 6. CI updates `image.tag` only, so set the ECR repository URL in this file before running CI.
 
 **`image.pullPolicy: Always`** — Forces Kubernetes to pull the image every time a pod starts. This ensures you always get the correct image for the tag, even if a node has a cached copy. Important in dev where images change frequently.
 
@@ -1242,8 +1243,8 @@ To see how a backend Java service differs, here is `envs/dev/values-api-gateway.
 replicaCount: 1
 fullnameOverride: api-gateway
 image:
-  repository: 873135413040.dkr.ecr.us-east-1.amazonaws.com/api-gateway
-  tag: sha-32835e1
+  repository: 810995309001.dkr.ecr.ap-southeast-2.amazonaws.com/api-gateway
+  tag: sha-pending
   pullPolicy: Always
 service:
   type: ClusterIP
@@ -1310,8 +1311,7 @@ volumes:
     emptyDir: {}
 serviceAccount:
   create: true
-  annotations:
-    eks.amazonaws.com/role-arn: arn:aws:iam::873135413040:role/pharma-dev-eks-role
+  annotations: {}
   name: api-gateway
 ```
 
@@ -1326,7 +1326,7 @@ serviceAccount:
 | **Probe delay** | 10s (Nginx starts fast) | 60s (JVM starts slow) |
 | **configmap** | `API_BASE_URL`, `ENV` | `SPRING_PROFILES_ACTIVE`, service URLs |
 | **envFrom** | None | `db-credentials`, `jwt-secret` (Secrets) |
-| **ServiceAccount** | No IRSA annotation | IRSA annotation for AWS access |
+| **ServiceAccount** | `pharma-ui`, with empty annotations | `api-gateway`, with empty annotations |
 | **Volumes** | 3 (tmp + nginx dirs) | 1 (tmp only for Java) |
 
 > **Why does api-gateway have `envFrom` with secretRef?** Backend services need database credentials and JWT signing keys. These are stored in AWS Secrets Manager and synced to Kubernetes Secrets by the External Secrets Operator. Using `envFrom.secretRef` injects them as environment variables without putting secrets in Git.
@@ -1369,8 +1369,7 @@ spec:
   description: Pharma microservices project
 
   sourceRepos:
-    # Replace '<your-username>' with your GitHub username or org name
-    - "https://github.com/<your-username>/gitops.git"
+    - "https://github.com/AneeshAS/gitops.git"
 
   destinations:
     - server: https://kubernetes.default.svc
@@ -1404,7 +1403,7 @@ spec:
 
 **`sourceRepos`** — Which Git repositories ArgoCD is allowed to pull from. This is a security whitelist — ArgoCD will refuse to deploy from any repo not listed here. We only include our gitops repo since that's where all our Helm charts and values files live.
 
-> **Important:** Replace `<your-username>` with your GitHub username or org name.
+> **Important:** Use the same HTTPS clone URL in the Argo CD repository Secret, AppProject, and Application manifests.
 
 **`destinations`** — Which cluster/namespace combinations are allowed. ArgoCD can only deploy to namespaces listed here. This prevents someone from accidentally deploying to `kube-system` or other critical namespaces. We allow `dev`, `qa`, and `prod` — our three application environments.
 
@@ -1518,8 +1517,7 @@ spec:
   project: pharma
 
   source:
-    # Replace 'ravdy' with your GitHub username after forking zen-gitops
-    repoURL: https://github.com/<your-username>/gitops.git
+    repoURL: https://github.com/AneeshAS/gitops.git
     targetRevision: HEAD
     path: helm-charts
     helm:
@@ -1562,7 +1560,7 @@ Ties this Application to the `pharma` AppProject we created in section 5.7. Argo
 **`spec.source`:**
 ```yaml
 source:
-  repoURL: https://github.com/<your-username>/gitops.git
+  repoURL: https://github.com/AneeshAS/gitops.git
   targetRevision: HEAD
   path: helm-charts
   helm:
@@ -1628,7 +1626,7 @@ ArgoCD keeps a history of the last 10 sync operations. You can see these in the 
 ArgoCD polls the gitops repository every **3 minutes** by default (configurable). Here's the full flow when you push a change:
 
 1. **CI pipeline** (Module 4) builds a new Docker image and pushes it to ECR with tag `sha-abc1234`.
-2. CI pipeline **updates** `envs/dev/values-pharma-ui.yaml`, changing `image.tag` from `sha-b8aa312` to `sha-abc1234`, and pushes the commit.
+2. CI pipeline **updates** `envs/dev/values-pharma-ui.yaml`, replacing `sha-pending` on the first run with the tag from that build, such as `sha-abc1234`, and pushes the commit.
 3. Within 3 minutes, ArgoCD detects the new commit.
 4. ArgoCD re-renders the Helm chart with the updated values file.
 5. ArgoCD compares the rendered manifests to what's currently running in the cluster.

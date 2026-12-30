@@ -7,12 +7,21 @@
 
 ## 3.1 Recreate Infrastructure
 
-At the end of Module 2, we destroyed all AWS infrastructure to avoid unnecessary costs. Now we need it back. This section brings the EKS cluster, VPC, RDS, ECR, IAM roles, and Secrets Manager resources back online.
+After the Module 2 teardown, recreate the EKS cluster, VPC, RDS, ECR, IAM roles, and Secrets Manager resources. Reuse the remote state backend from Module 2. Skip the apply if the dev infrastructure is already running and you have verified it is the intended lab environment.
 
-> **Why did we destroy and recreate?**
-> - **Cost savings:** An EKS cluster costs ~$0.10/hour ($72/month) plus EC2 node costs. Leaving it running between course sessions wastes money.
-> - **Clean state:** Recreating from scratch proves that our Terraform code is fully reproducible. If you can destroy and recreate without manual fixes, your infrastructure-as-code is truly declarative.
-> - **Course progression:** Module 1 taught local Terraform. Module 2 taught CI/CD-driven Terraform. Now we start fresh to focus on what runs *inside* the cluster.
+### Before you start
+
+- Have Git, AWS CLI v2, `kubectl`, and Helm installed. The script path also uses Python 3; the optional PR commands use `gh`. See the [macOS prerequisites](MODULE-0-PREREQUISITES-MACOS.md) or the [general prerequisites](MODULE-0-PREREQUISITES.md).
+- Clone your `infra` and `gitops` repositories under `~/devops/zenpharma`. Create the private `gitops` repository and push its `main` branch if you have only the local checkout.
+- Use the region from `infra/envs/dev/main.tf`. The checked-out dev stack and its workflow use `ap-southeast-2`. Set these values in each terminal you use for the lab, changing them if your Terraform configuration differs.
+
+```bash
+export AWS_REGION=ap-southeast-2
+export EKS_CLUSTER=pharma-dev-cluster
+aws sts get-caller-identity
+```
+
+Confirm that the account and principal are the ones you intend to use. If your lab uses a named AWS profile, set `AWS_PROFILE` before running the AWS and `kubectl` commands.
 
 ### Step 1: Re-Run Terraform Apply
 
@@ -22,10 +31,11 @@ You have two options — pick whichever you used in Module 2.
 
 1. Go to your `infra` repository on GitHub
 2. Click **Actions** tab
-3. Select the **Terraform Apply** workflow (or whatever you named it)
-4. Click **Run workflow** (workflow_dispatch)
-5. Select the `main` branch and click **Run workflow**
-6. Wait for the workflow to complete (10–15 minutes)
+3. Select **Terraform Infrastructure** and click **Run workflow**.
+4. Select `main` and choose **apply**. The default action is **plan**.
+5. Start the run. Approve the `dev` environment deployment if GitHub requests approval, then wait for **Terraform Apply** to succeed.
+
+The workflow uses the AWS credentials and the `DEV_DB_PASSWORD` and `DEV_JWT_SECRET` repository secrets configured in Module 2. Wait for this run to finish before running Terraform locally against the same state.
 
 **Option B: Local Terraform**
 
@@ -36,42 +46,41 @@ terraform plan
 terraform apply
 ```
 
-Type `yes` when prompted. This takes 10–15 minutes.
+Review the plan before typing `yes`. Run from a checkout of the same Terraform revision you intend to apply. Use the ignored `envs/dev/terraform.tfvars` from Module 1 or supply `TF_VAR_db_password`, `TF_VAR_jwt_secret`, and `TF_VAR_github_org` through your environment. Use the same AWS account and state backend as the workflow.
 
 ### Step 2: Configure kubectl
 
-Once infrastructure is up, point your local `kubectl` at the new cluster:
+Once Terraform succeeds, configure `kubectl` and verify the cluster identity and your permissions.
 
 ```bash
-aws eks update-kubeconfig --name pharma-dev-cluster --region us-east-1
+aws eks wait cluster-active --name "$EKS_CLUSTER" --region "$AWS_REGION"
+aws eks describe-cluster --name "$EKS_CLUSTER" --region "$AWS_REGION" \
+  --query 'cluster.{ARN:arn,Status:status,Version:version,OIDC:identity.oidc.issuer}' --output table
+aws eks update-kubeconfig --name "$EKS_CLUSTER" --region "$AWS_REGION"
+kubectl config current-context
+kubectl auth can-i create customresourcedefinitions.apiextensions.k8s.io
+kubectl auth can-i create clusterrolebindings.rbac.authorization.k8s.io
 ```
 
-> **What does this command do?**
-> It adds a new context to your `~/.kube/config` file. This context tells `kubectl` how to authenticate with the EKS cluster using your AWS credentials. Every `kubectl` command you run after this will target the EKS cluster.
+`update-kubeconfig` selects the cluster context and configures AWS authentication. Confirm the context ARN matches the dev cluster ARN and both permission checks return `yes`.
 
-### Step 3: Verify
+If kubeconfig updates successfully but `kubectl` reports `Unauthorized` or `Forbidden`, check `aws sts get-caller-identity` first. The EKS Terraform module grants admin access to the principal that ran the apply. If GitHub Actions used a different principal, have an authorized administrator provision an EKS access entry with the needed permissions for your local IAM role or user. If the connection times out, check that your workstation can reach the EKS API endpoint. [EKS cluster access](https://docs.aws.amazon.com/eks/latest/userguide/grant-k8s-access.html)
+
+### Step 3: Verify node and DNS readiness
 
 ```bash
 kubectl get nodes
+kubectl wait --for=condition=Ready nodes --all --timeout=5m
+kubectl -n kube-system rollout status deployment/coredns --timeout=5m
 ```
 
-**Expected output:**
-```
-NAME                          STATUS   ROLES    AGE   VERSION
-ip-10-0-3-xxx.ec2.internal   Ready    <none>   5m    v1.32.x
-ip-10-0-4-xxx.ec2.internal   Ready    <none>   5m    v1.32.x
-ip-10-0-3-yyy.ec2.internal   Ready    <none>   5m    v1.32.x
-```
-
-You should see 2–3 nodes in `Ready` status. If the nodes show `NotReady`, wait a few minutes — they are still bootstrapping.
-
-> **No tag needed** — this step has no code changes.
+Expect two `Ready` nodes with the current dev configuration. Compare the reported Kubernetes version with the version in Terraform. If nodes fail to join or become ready, inspect the managed node group under **EKS → Clusters → Compute** and run `kubectl get pods -n kube-system` and `kubectl get events -A --sort-by=.lastTimestamp`.
 
 ---
 
 ## 3.2 Add Bootstrap Scripts to the Infra Repo
 
-The infra repo needs a set of Python scripts that automate cluster setup tasks (installing Helm charts, configuring ArgoCD, setting up External Secrets). These scripts are provided as part of the course materials.
+The course uses six helper scripts for cluster setup and later application deployment. If your instructor has supplied the scripts separately, add them to `infra` using the steps below. The current local `infra` checkout and its `origin/main` have no bootstrap scripts. You can complete this module with the manual steps in sections 3.3–3.5 while the scripts are unavailable.
 
 ### Step 1: Create the Scripts Directory
 
@@ -109,11 +118,13 @@ git add scripts
 git commit -m "Adding bootstrap scripts"
 git push origin feat/bootstrap-scripts
 ```
-Raise a pull request to commit changes onto main. As we are doing changes outside of `envs/dev` and `modules/` it wont trigger a pipeline. 
+Open a pull request and merge it into `main`. A scripts-only change falls outside the Terraform workflow’s path filters.
 
 > **Tag `infra` repo: `module-3.2-bootstrap-scripts`**
 > ```bash
 > cd ~/devops/zenpharma/infra
+> git checkout main
+> git pull --ff-only origin main
 > git tag -a module-3.2-bootstrap-scripts -m "Module 3.2: Add bootstrap scripts to infra repo"
 > git push origin module-3.2-bootstrap-scripts
 > ```
@@ -157,7 +168,7 @@ Now let's understand what each script does. There are 6 scripts, each handling a
 06_verify_deployment.py         ← Health checks everything
 ```
 
-In this module, we run scripts **01, 02, and 03**. By the end, the cluster will have all the "plumbing" in place — but no applications deployed yet.
+In this module, complete steps **01, 02, and 03** with the scripts if available or with the manual instructions. Choose one method per section and run its verification checks. Application deployment begins in later modules.
 
 > **No tag needed** — this is conceptual context.
 
@@ -165,7 +176,7 @@ In this module, we run scripts **01, 02, and 03**. By the end, the cluster will 
 
 ## 3.3 Install Cluster Prerequisites
 
-This section installs three critical Kubernetes add-ons using Helm charts. We will walk through each installation manually first so you understand every command, then introduce the script that automates all of it.
+This section installs three add-ons using Helm. Follow the manual steps or run script 01 if you have it, then verify the releases.
 
 ### Understanding What We're Installing
 
@@ -191,36 +202,33 @@ helm repo update
 
 ### Step 2: Install AWS Load Balancer Controller (Manual)
 
-Before running the Helm command, you need two values from your AWS infrastructure. Run these commands to look them up:
+Look up the VPC and IAM role in the account that owns the cluster. The controller role must trust the **current** cluster’s OIDC provider and the `kube-system/aws-load-balancer-controller` service account. Recreating the cluster changes the OIDC issuer, even when the cluster name stays the same.
 
-**Get your VPC ID:**
 ```bash
-aws eks describe-cluster --name pharma-dev-cluster --region us-east-1 \
-  --query "cluster.resourcesVpcConfig.vpcId" --output text
+VPC_ID=$(aws eks describe-cluster --name "$EKS_CLUSTER" --region "$AWS_REGION" \
+  --query 'cluster.resourcesVpcConfig.vpcId' --output text)
+ALB_ROLE_ARN=$(aws iam get-role --role-name pharma-dev-alb-controller-role \
+  --query 'Role.Arn' --output text)
+printf 'VPC: %s\nController IAM role: %s\n' "$VPC_ID" "$ALB_ROLE_ARN"
 ```
-This returns something like: `vpc-0bdce2c84ef7f0507`
 
-**Get your ALB Controller Role ARN:**
-```bash
-aws iam list-roles --query "Roles[?contains(RoleName, 'alb-controller')].Arn" --output text
-```
-This returns something like: `arn:aws:iam::873135413040:role/pharma-dev-alb-controller-role`
+Confirm both lookups returned values before installing. If `iam:GetRole` is unavailable to your login, ask your administrator for the exact role ARN. The Terraform VPC module tags public subnets with `kubernetes.io/role/elb` and private subnets with `kubernetes.io/role/internal-elb` for load balancer discovery.
 
-> **Where do these values come from?** Both were created by Terraform in Module 1. The VPC module created the VPC, and the IAM module created the ALB controller role. If you know your AWS account ID (`aws sts get-caller-identity --query "Account" --output text`), you can also construct the role ARN directly: `arn:aws:iam::<account-id>:role/pharma-dev-alb-controller-role`
-
-Now run the Helm command, replacing the two placeholder values with the outputs from above:
+Use `helm search repo eks/aws-load-balancer-controller --versions` to see the chart and controller versions. If you select a specific chart, add `--version` to the install command and check its release notes for IAM and CRD requirements. This lab uses Ingress for application routing. [Controller release notes](https://github.com/kubernetes-sigs/aws-load-balancer-controller/releases)
 
 ```bash
 helm upgrade --install aws-load-balancer-controller eks/aws-load-balancer-controller \
   --namespace kube-system \
-  --set clusterName=pharma-dev-cluster \
-  --set region=us-east-1 \
-  --set vpcId=<your-vpc-id> \
+  --set "clusterName=$EKS_CLUSTER" \
+  --set "region=$AWS_REGION" \
+  --set "vpcId=$VPC_ID" \
   --set serviceAccount.create=true \
   --set serviceAccount.name=aws-load-balancer-controller \
-  --set "serviceAccount.annotations.eks\.amazonaws\.com/role-arn=<your-alb-role-arn>" \
+  --set-string "serviceAccount.annotations.eks\.amazonaws\.com/role-arn=$ALB_ROLE_ARN" \
   --wait --timeout 5m
 ```
+
+For repeatable installs, record the chart versions from `helm list -A` after a successful bootstrap and add `--version` with the corresponding tested version to each install. Before changing the controller version, check compatibility with the cluster version and Terraform-managed IAM policy. Helm installs the controller CRDs on first install. For upgrades, follow AWS’s CRD instructions for the selected chart version. [AWS Load Balancer Controller Helm guide](https://docs.aws.amazon.com/eks/latest/userguide/lbc-helm.html)
 
 **What each flag does:**
 
@@ -232,7 +240,7 @@ helm upgrade --install aws-load-balancer-controller eks/aws-load-balancer-contro
 > It is a Kubernetes controller that runs as a pod in `kube-system`. It watches for `Ingress` resources with `ingressClassName: alb`. When it finds one, it calls the AWS API to create an Application Load Balancer, configure target groups, and route traffic to your pods. Without it, `Ingress` resources would just sit there doing nothing.
 
 > **What is the IRSA annotation?**
-> The line `serviceAccount.annotations.eks.amazonaws.com/role-arn=<role-arn>` is how IRSA (IAM Roles for Service Accounts) works. When a pod runs with this service account, EKS automatically injects short-lived AWS credentials (via a projected volume token). The pod can then call AWS APIs (like creating load balancers) without storing any access keys. This is the most secure way to give Kubernetes pods AWS permissions.
+> The line `serviceAccount.annotations.eks.amazonaws.com/role-arn=<role-arn>` is how IRSA (IAM Roles for Service Accounts) works. EKS projects a service account token into the pod. The AWS SDK exchanges that token with STS for temporary credentials to call AWS APIs.
 
 Verify the controller is running:
 
@@ -256,16 +264,10 @@ helm upgrade --install argocd argo/argo-cd \
   --wait --timeout 10m
 ```
 
-After installation, retrieve the initial admin password:
-
-```bash
-kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d
-```
-
-**Save this password** — you will need it in the next section.
+Retrieve the initial admin password when you log in to the UI in section 3.4.
 
 > **What is ArgoCD?**
-> ArgoCD is a GitOps continuous delivery tool. It watches a Git repository (your `gitops` repo) and continuously compares the desired state (YAML files in the repo) with the actual state (what is running in the cluster). If they differ, ArgoCD syncs the cluster to match the repo. This means deploying is as simple as merging a PR — no `kubectl apply` needed.
+> ArgoCD is a GitOps continuous delivery tool. It watches a Git repository (your `gitops` repo) and continuously compares the desired state (YAML files in the repo) with the actual state (what is running in the cluster). An ArgoCD Application can sync changes automatically when automated sync is enabled. Otherwise, start a sync from the UI or CLI.
 
 ### Step 4: Install External Secrets Operator (Manual)
 
@@ -280,66 +282,39 @@ helm upgrade --install external-secrets external-secrets/external-secrets \
 > **What is the External Secrets Operator (ESO)?**
 > ESO watches for `ExternalSecret` custom resources in your cluster. Each `ExternalSecret` says "fetch key X from AWS Secrets Manager and create a Kubernetes Secret with that value." ESO does the fetching automatically, refreshing on a schedule (we use `1h`). This way, no one needs to manually create Kubernetes Secrets or copy passwords around — Terraform puts secrets into AWS Secrets Manager, and ESO syncs them into the cluster.
 
-### Verify All Three Installations
+### Verify all three installations
 
 ```bash
-kubectl get pods -n kube-system -l app.kubernetes.io/name=aws-load-balancer-controller
-kubectl get pods -n argocd
-kubectl get pods -n external-secrets
+helm list -A
+kubectl -n kube-system rollout status deployment/aws-load-balancer-controller --timeout=5m
+kubectl -n argocd rollout status deployment/argocd-server --timeout=5m
+kubectl -n argocd rollout status deployment/argocd-repo-server --timeout=5m
+kubectl -n argocd rollout status statefulset/argocd-application-controller --timeout=5m
+kubectl -n external-secrets rollout status deployment/external-secrets --timeout=5m
+kubectl -n external-secrets rollout status deployment/external-secrets-webhook --timeout=5m
+kubectl api-resources --api-group=argoproj.io
+kubectl api-resources --api-group=external-secrets.io
 ```
 
-**Expected output (AWS Load Balancer Controller):**
-```
-NAME                                            READY   STATUS    RESTARTS   AGE
-aws-load-balancer-controller-xxxxxxxxxx-xxxxx   1/1     Running   0          2m
-aws-load-balancer-controller-xxxxxxxxxx-yyyyy   1/1     Running   0          2m
-```
-
-**Expected output (ArgoCD):**
-```
-NAME                                               READY   STATUS    RESTARTS   AGE
-argocd-application-controller-0                    1/1     Running   0          3m
-argocd-applicationset-controller-xxxxxxxxxx-xxxxx  1/1     Running   0          3m
-argocd-dex-server-xxxxxxxxxx-xxxxx                 1/1     Running   0          3m
-argocd-notifications-controller-xxxxxxxxxx-xxxxx   1/1     Running   0          3m
-argocd-redis-xxxxxxxxxx-xxxxx                      1/1     Running   0          3m
-argocd-repo-server-xxxxxxxxxx-xxxxx                1/1     Running   0          3m
-argocd-server-xxxxxxxxxx-xxxxx                     1/1     Running   0          3m
-```
-
-**Expected output (External Secrets Operator):**
-```
-NAME                                                READY   STATUS    RESTARTS   AGE
-external-secrets-xxxxxxxxxx-xxxxx                   1/1     Running   0          2m
-external-secrets-cert-controller-xxxxxxxxxx-xxxxx   1/1     Running   0          2m
-external-secrets-webhook-xxxxxxxxxx-xxxxx           1/1     Running   0          2m
-```
-
-All pods should show `Running` with `1/1` ready. If any pod shows `CrashLoopBackOff` or `Error`, check its logs:
+Expect the three Helm releases to be `deployed`, the rollouts to succeed, and the API resource lists to include `appprojects`, `clustersecretstores`, and `externalsecrets`. Section 3.5 uses `external-secrets.io/v1`. Confirm both ESO resources serve that version before applying their manifests.
 
 ```bash
-kubectl logs <pod-name> -n <namespace>
+kubectl explain externalsecret --api-version=external-secrets.io/v1
+kubectl explain clustersecretstore --api-version=external-secrets.io/v1
 ```
+
+If a rollout fails, describe the affected pod and read the namespace events. On the lab’s small nodes, `FailedScheduling` can indicate insufficient CPU or memory. For a crashing container, `kubectl logs --previous` can show the last failure. For a webhook error, check the webhook deployment and service endpoints before retrying the manifest.
 
 ### Step 5: The Automated Way — Using the Script
 
-> **Why use a script?** In the steps above, you ran each command manually. This is great for learning, but in practice you'd run these commands every time you recreate the cluster (which we do between modules). The `01_install_prerequisites.py` script automates all of the above — Helm repos, ALB Controller, ArgoCD, ESO — in a single run with input prompts and verification built in.
+If you have the course script, run it instead of the manual install and then use the verification commands above.
 
 ```bash
 cd ~/devops/zenpharma
 python3 infra/scripts/01_install_prerequisites.py
 ```
 
-The script will ask you for 4 values:
-
-| Input | Default / How to Find |
-|-------|----------------------|
-| **EKS cluster name** | `pharma-dev-cluster` |
-| **AWS region** | `us-east-1` |
-| **VPC ID** | Auto-detected from the cluster. If it fails: `aws eks describe-cluster --name pharma-dev-cluster --region us-east-1 --query "cluster.resourcesVpcConfig.vpcId" --output text` |
-| **ALB controller role ARN** | `aws iam list-roles --query "Roles[?contains(RoleName, 'alb-controller')].Arn" --output text` |
-
-These are the same values you used in the manual `helm upgrade --install` commands above. The script also handles ALB webhook certificate refresh (a safety measure for re-installs), displays the ArgoCD admin password, and runs pod verification automatically.
+Use `$EKS_CLUSTER` and `$AWS_REGION` from section 3.1 when prompted. If automatic lookup fails or the script asks for them, use the VPC ID and exact controller role ARN from section 3.3. Check the installed releases before moving on.
 
 ---
 
@@ -368,7 +343,7 @@ ArgoCD needs read access to your private `gitops` repository. You provide this v
 3. Click **Generate new token**
 4. **Token name:** `argocd-gitops-read`
 5. **Expiration:** 90 days (or your preference)
-6. **Resource owner:** Select your GitHub organization (e.g., `zenpharma`)
+6. **Resource owner:** Select `AneeshAS`, the owner of the lab's `gitops` repository
 7. **Repository access:** Select **Only select repositories** → choose your `gitops` repository
 8. **Permissions:** Under **Repository permissions**, set **Contents** to **Read-only**
 9. Click **Generate token**
@@ -381,31 +356,37 @@ ArgoCD needs read access to your private `gitops` repository. You provide this v
 
 ### Step 2: Register the GitOps Repository in ArgoCD (Manual)
 
-Create a Kubernetes Secret containing the repository URL and credentials, then label it so ArgoCD recognizes it:
+Use the same HTTPS clone URL, including `.git`, in the repository Secret, the AppProject, and later Application manifests. These values match the ZenPharma lab repository. If your organization requires approval for fine-grained tokens, wait for approval before testing the connection.
 
 ```bash
-# Create the secret with repo credentials
-kubectl create secret generic zen-gitops-repo \
-  --namespace argocd \
-  --from-literal=type=git \
-  --from-literal=url=https://github.com/<your-org>/gitops.git \
-  --from-literal=username=<your-username> \
-  --from-literal=password=<your-pat-token> \
-  --dry-run=client -o yaml | kubectl apply -f -
-
-# Label it so ArgoCD recognizes it as a repository
-kubectl label secret zen-gitops-repo \
-  argocd.argoproj.io/secret-type=repository \
-  --namespace argocd \
-  --overwrite
+GITOPS_URL='https://github.com/AneeshAS/gitops.git'
+GITOPS_USERNAME='AneeshAS'
 ```
 
-> **Why store credentials in a Kubernetes Secret?**
-> ArgoCD reads repository credentials from labeled Secrets in its namespace. This is ArgoCD's native credential management mechanism. The Secret contains the PAT token, which ArgoCD uses to clone the private repository. The `--dry-run=client -o yaml | kubectl apply` pattern is an idempotent upsert — it works whether the Secret exists or not.
+Run the following in Bash or Zsh. Enter the token at the hidden prompt so it stays out of your command history and out of command-line arguments.
+
+```bash
+printf 'GitHub read-only token: '
+IFS= read -rs GITOPS_PAT
+printf '\n'
+if [ -n "$GITOPS_PAT" ]; then
+  printf '%s' "$GITOPS_PAT" | kubectl -n argocd create secret generic zen-gitops-repo \
+    --from-literal=type=git \
+    --from-literal="url=$GITOPS_URL" \
+    --from-literal="username=$GITOPS_USERNAME" \
+    --from-file=password=/dev/stdin \
+    --dry-run=client -o yaml | kubectl apply --server-side -f - &&
+  kubectl -n argocd label secret zen-gitops-repo \
+    argocd.argoproj.io/secret-type=repository --overwrite
+fi
+unset GITOPS_PAT
+```
+
+The repository label tells ArgoCD to use this Secret as Git credentials. Keep the token and generated Secret out of Git. Verify ArgoCD can connect in Step 4. If it cannot, check the URL, token expiry, repository access and any pending organization approval. [ArgoCD repository credentials](https://argo-cd.readthedocs.io/en/stable/operator-manual/declarative-setup/#repositories)
 
 ### Step 3: Create the pharma AppProject (Manual)
 
-The AppProject defines what ArgoCD is allowed to do — which repos it can pull from and which namespaces it can deploy to. We haven't created this file in the gitops repo yet (that comes in Module 5), so let's apply it directly:
+The AppProject defines which repositories, destinations, and resource types an Argo CD Application can use. An Application selects this project with `spec.project: pharma`. Create the project now so it is available when you deploy the Applications in later modules.
 
 First, create the directory in your gitops repo:
 
@@ -425,8 +406,8 @@ spec:
   description: Pharma microservices project
 
   sourceRepos:
-    # Replace '<your-username>' with your GitHub username or org name
-    - "https://github.com/<your-username>/gitops.git"
+    # Use the same HTTPS clone URL as the repository Secret.
+    - "https://github.com/AneeshAS/gitops.git"
 
   destinations:
     - server: https://kubernetes.default.svc
@@ -437,8 +418,8 @@ spec:
       namespace: prod
 
   clusterResourceWhitelist:
-    - group: "*"
-      kind: "*"
+    - group: ""
+      kind: Namespace
 
   namespaceResourceWhitelist:
     - group: "*"
@@ -451,17 +432,15 @@ Now apply it:
 kubectl apply -f ~/devops/zenpharma/gitops/argocd/projects/pharma-project.yaml
 ```
 
-> **Note:** You may see a warning: `prefer a domain-qualified finalizer name`. This is harmless — Kubernetes is suggesting a naming convention, not reporting an error. The AppProject works fine.
+| Field | What it means in this lab |
+| --- | --- |
+| `metadata.namespace: argocd` | The AppProject itself lives in the `argocd` namespace. |
+| `sourceRepos` | Applications in this project can use `https://github.com/AneeshAS/gitops.git`. Use the same clone URL, including `.git`, in the repository Secret and the Application's `repoURL`. |
+| `destinations` | `https://kubernetes.default.svc` is the internal address of the Kubernetes API server in the cluster where Argo CD runs. In this lab, that is the EKS cluster `pharma-dev-cluster`. The three entries allow the `dev`, `qa`, and `prod` namespaces in that one cluster. |
+| `clusterResourceWhitelist` | Allows applications to manage the cluster-scoped `Namespace` resource. The empty group (`""`) means the core Kubernetes API group. |
+| `namespaceResourceWhitelist` | Allows all namespaced resource types in the permitted destinations, including Deployments and Services. Kubernetes RBAC still applies to the Argo CD controller. |
 
-**What this manifest does:**
-
-- **`sourceRepos`** — ArgoCD can only pull from your gitops repo. It cannot deploy from any other repository.
-- **`destinations`** — ArgoCD can only deploy to `dev`, `qa`, and `prod` namespaces. It cannot touch `kube-system` or other critical namespaces.
-- **`clusterResourceWhitelist`** and **`namespaceResourceWhitelist`** — Which Kubernetes resource types ArgoCD can create. `"*"` means all types.
-
-> **Why an AppProject instead of using the default project?**
-> - **Security boundary:** The `pharma` project restricts which repositories and namespaces ArgoCD Applications can use. An Application in this project cannot deploy to `kube-system` or pull from an unauthorized repo.
-> - **Multi-tenancy:** In a shared cluster, each team gets their own AppProject with its own permissions. This prevents one team from accidentally deploying into another team's namespace.
+[Argo CD projects](https://argo-cd.readthedocs.io/en/stable/user-guide/projects/)
 
 Commit this file to the gitops repo via a feature branch and pull request:
 
@@ -495,12 +474,13 @@ Then open your browser to: **https://localhost:8080**
 
 Log in with:
 - **Username:** `admin`
-- **Password:** The password displayed by `01_install_prerequisites.py` (from the previous section)
-
-If you lost the password, retrieve it with:
+- **Password:** Retrieve the initial password in a private terminal. If you already changed it, use your current password.
 ```bash
 kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d
+printf '\n'
 ```
+
+Change the initial password after first login. ArgoCD recommends deleting `argocd-initial-admin-secret` after the change. [ArgoCD initial login](https://argo-cd.readthedocs.io/en/stable/getting_started/#4-log-in-using-the-cli)
 
 Once logged in, you should see:
 - The ArgoCD dashboard with no applications yet
@@ -509,21 +489,14 @@ Once logged in, you should see:
 
 ### Step 5: The Automated Way — Using the Script
 
-> **Why use a script?** The manual steps above are straightforward, but the script packages them into a single run with input prompts, validation, and error handling. It does the same things: registers the repo as a labeled Secret and applies the AppProject manifest.
+If you have the course script, use it to register the repo and apply the project. Complete the GitHub token step first, then verify the repository connection in the UI and make sure the AppProject manifest is committed via the pull request steps above. The Git tag marks the manifest commit.
 
 ```bash
 cd ~/devops/zenpharma
 python3 infra/scripts/02_bootstrap_argocd.py
 ```
 
-The script asks for 4 inputs:
-
-| Input | What to Enter |
-|-------|--------------|
-| **Target environment** | Choose `dev` (option 1) |
-| **GitOps repo URL** | `https://github.com/<your-org>/gitops.git` (the HTTPS URL from Step 2) |
-| **GitHub username** | Your GitHub username (the same one from Step 2) |
-| **GitHub PAT token** | The token you created in Step 1 (input is hidden) |
+If prompted, use target environment `dev`, `https://github.com/AneeshAS/gitops.git`, username `AneeshAS`, and the read-only PAT. Confirm the resulting project’s source, destination, and resource permissions against Step 3.
 
 > **Tag `gitops` repo: `module-3.4-argocd-bootstrap`**
 > ```bash
@@ -557,8 +530,8 @@ Terraform (Module 1)                        External Secrets Operator           
 
 > **Why not just create Kubernetes Secrets directly with Terraform?**
 > - **Separation of concerns:** Terraform manages AWS infrastructure. Kubernetes operators manage in-cluster state. Mixing the two creates tight coupling.
-> - **Secret rotation:** If a password changes in AWS Secrets Manager, ESO automatically picks up the new value (every hour by default). With Terraform-created Secrets, you'd need to re-run Terraform and restart pods.
-> - **No secrets in state files:** Terraform state files contain the values of everything Terraform manages. If Terraform created K8s Secrets directly, the secret values would be in the state file in plaintext.
+> - **Secret rotation:** ESO refreshes the Kubernetes Secret on the configured interval. After the refresh, restart workloads that read the Secret through environment variables so new pods pick up the values. Coordinate database credential rotation with the database itself. [Kubernetes Secret environment variables](https://kubernetes.io/docs/tasks/inject-data-application/distribute-credentials-secure/#define-container-environment-variables-using-secret-data)
+> - **Terraform state:** The lab uses `secret_string` for the Secrets Manager values, so the database password and JWT signing secret can still be present in Terraform state and saved plans. Restrict access to the S3 backend and CI plan artifacts.
 
 ### Step 1: Create the Target Namespace (Manual)
 
@@ -570,19 +543,20 @@ kubectl create namespace dev --dry-run=client -o yaml | kubectl apply -f -
 
 ### Step 2: Annotate ESO Service Account with IRSA (Manual)
 
-The External Secrets Operator needs AWS permissions to read from Secrets Manager. First, look up the ESO role ARN:
+Look up and annotate the exact role Terraform created. Its trust policy must reference the current cluster’s OIDC provider and `system:serviceaccount:external-secrets:external-secrets`.
 
 ```bash
-aws iam list-roles --query "Roles[?contains(RoleName, 'eso-role')].Arn" --output text
+ESO_ROLE_ARN=$(aws iam get-role --role-name pharma-dev-eso-role \
+  --query 'Role.Arn' --output text)
+printf 'ESO IAM role: %s\n' "$ESO_ROLE_ARN"
 ```
-This returns something like: `arn:aws:iam::873135413040:role/pharma-dev-eso-role`
 
-Now annotate the service account with the role ARN, then restart the pods so they pick up the new credentials:
+Confirm the ARN is for the intended account, then annotate the service account.
 
 ```bash
 kubectl annotate serviceaccount external-secrets \
   --namespace external-secrets \
-  eks.amazonaws.com/role-arn=<your-eso-role-arn> \
+  "eks.amazonaws.com/role-arn=$ESO_ROLE_ARN" \
   --overwrite
 ```
 
@@ -598,29 +572,32 @@ kubectl rollout status deployment/external-secrets -n external-secrets --timeout
 
 ### Step 3: Create the ClusterSecretStore (Manual)
 
-The ClusterSecretStore tells ESO how to connect to AWS Secrets Manager:
+The store uses the dev region and the annotated service account. Its namespace condition allows `ExternalSecret` resources in `dev` to use it.
 
 ```bash
-kubectl apply -f - <<'EOF'
+kubectl apply -f - <<EOF
 apiVersion: external-secrets.io/v1
 kind: ClusterSecretStore
 metadata:
   name: aws-secrets-manager
 spec:
+  conditions:
+    - namespaces:
+        - dev
   provider:
     aws:
       service: SecretsManager
-      region: us-east-1
+      region: ${AWS_REGION:?Set AWS_REGION as shown in section 3.1}
       auth:
         jwt:
           serviceAccountRef:
             name: external-secrets
             namespace: external-secrets
 EOF
+kubectl wait --for=condition=Ready clustersecretstore/aws-secrets-manager --timeout=120s
 ```
 
-> **What is a ClusterSecretStore?**
-> It defines *how* to connect to a secret backend (in our case, AWS Secrets Manager). The `jwt` auth method tells ESO to use the service account's IRSA token to authenticate with AWS. A `ClusterSecretStore` is cluster-scoped, meaning ExternalSecrets in any namespace can reference it. A regular `SecretStore` would be namespace-scoped.
+The store is cluster-scoped. ESO uses the referenced service account token to assume the IAM role. The namespace condition controls where the store can be used, and the IAM role controls which AWS secrets it can read. [ESO AWS authentication](https://external-secrets.io/latest/provider/aws-access/) · [ClusterSecretStore namespace conditions](https://external-secrets.io/latest/api/clustersecretstore/)
 
 ### Step 4: Create ExternalSecrets (Manual)
 
@@ -696,7 +673,7 @@ EOF
 > Different backend services expect different environment variable names. The Java Spring Boot services expect `SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD`, while the Node.js services expect `DB_USERNAME` and `DB_PASSWORD`. By mapping both from the same Secrets Manager value, one Kubernetes Secret serves all services without modification.
 
 > **What does `refreshInterval: 1h` mean?**
-> ESO will re-read the value from AWS Secrets Manager every hour. If someone rotates a database password in Secrets Manager, the Kubernetes Secret will be updated within an hour. For more frequent updates, you can lower this interval (e.g., `5m`), but each refresh is an AWS API call that counts toward your Secrets Manager quota.
+> ESO will re-read the value from AWS Secrets Manager every hour. After successful reconciliation, a changed AWS value appears in the Kubernetes Secret. Pods that consume it as an environment variable need to be restarted to use the new value. For more frequent updates, you can lower this interval (e.g., `5m`), but each refresh is an AWS API call that counts toward your Secrets Manager quota.
 
 > **What does `creationPolicy: Owner` mean?**
 > It means the ExternalSecret "owns" the Kubernetes Secret it creates. If you delete the ExternalSecret, the Kubernetes Secret is also deleted. This prevents orphaned Secrets from lingering in the cluster.
@@ -718,6 +695,7 @@ The `STATUS` should be `Valid` and `READY` should be `True`.
 
 **Check ExternalSecrets:**
 ```bash
+kubectl -n dev wait --for=condition=Ready externalsecret/db-credentials externalsecret/jwt-secret --timeout=120s
 kubectl get externalsecret -n dev
 ```
 
@@ -732,7 +710,7 @@ Both should show `SecretSynced` and `True`.
 
 **Check the Kubernetes Secrets that were created:**
 ```bash
-kubectl get secrets -n dev
+kubectl get secrets db-credentials jwt-secret -n dev
 ```
 
 **Expected output:**
@@ -744,85 +722,95 @@ jwt-secret        Opaque   1      1m
 
 The `db-credentials` Secret has 5 data keys (`DB_USERNAME`, `DB_PASSWORD`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `DB_HOST`) and `jwt-secret` has 1 data key (`JWT_SECRET`).
 
-**If ExternalSecrets show an error**, debug with:
+If the store or a sync fails, inspect conditions and events without printing Secret values.
+
 ```bash
-kubectl describe externalsecret db-credentials -n dev
+kubectl describe clustersecretstore aws-secrets-manager
+kubectl -n dev describe externalsecret db-credentials
+kubectl -n dev describe externalsecret jwt-secret
+kubectl -n external-secrets logs deployment/external-secrets --tail=100
 ```
 
-Look at the `Events` section at the bottom for error messages.
+- For `AssumeRoleWithWebIdentity` errors, check the IAM role annotation, the OIDC issuer after recreation, and the service account name and namespace in the role trust policy.
+- For `AccessDenied` on `GetSecretValue`, check the role’s Secrets Manager permissions and `kms:Decrypt` permissions if the secret uses a customer-managed KMS key.
+- For a missing secret or property, verify the region and the exact names `/pharma/dev/db-credentials` and `/pharma/dev/jwt-secret`. Terraform stores `username`, `password`, and `host` in the database secret and `secret` in the JWT secret. Use `aws secretsmanager describe-secret` to check existence without retrieving the values.
 
-> **Where should these YAML manifests live?** In this module, we applied the ClusterSecretStore and ExternalSecret manifests directly via `kubectl apply`. In a production setup, you'd store them in the gitops repo (under `k8s/external-secrets/`) so ArgoCD manages them. For this course, applying them manually is simpler since they're cluster setup — not application deployments.
+### Step 6: The automated way
 
-### Step 6: The Automated Way — Using the Script
-
-> **Why use a script?** The manual steps above involve creating the namespace, annotating the service account, restarting pods, applying the ClusterSecretStore and ExternalSecret manifests, and then polling to confirm secrets synced. The `03_setup_external_secrets.py` script does all of this in one run, plus it polls for sync status automatically (up to 90 seconds) and displays common failure causes if syncing fails.
+If you have the course script, run it instead of the manual setup, then use the store and Secret verification commands above.
 
 ```bash
 cd ~/devops/zenpharma
 python3 infra/scripts/03_setup_external_secrets.py
 ```
 
-The script asks for 4 values:
+If prompted, choose `dev`, use `$AWS_REGION`, and use the account ID returned by `aws sts get-caller-identity --query Account --output text` and role name `pharma-dev-eso-role`. If the resulting store lacks the `dev` namespace condition, apply the store manifest from Step 3.
 
-| Input | Default / How to Find |
-|-------|----------------------|
-| **Target environment** | Choose `dev` (option 1) |
-| **AWS region** | `us-east-1` |
-| **AWS account ID** | `aws sts get-caller-identity --query "Account" --output text` |
-| **ESO IAM role name** | Default: `pharma-dev-eso-role`. Verify: `aws iam list-roles --query "Roles[?contains(RoleName, 'eso-role')].RoleName" --output text` |
-
-These are the same values you used in the manual steps above — the account ID and role name combine to form the IRSA role ARN from Step 2, and the region is used in the ClusterSecretStore from Step 3.
-
-> **No tag needed** — section 3.5 has no code committed to a repo (all kubectl runtime commands).
+> **No tag needed.** Section 3.5 changes cluster resources only.
 
 ---
 
 ## 3.6 Destroy Infrastructure
 
-Unlike Modules 1 and 2, we now have resources running **inside** the cluster that were created outside of Terraform — Helm charts (ALB Controller, ArgoCD, External Secrets Operator), Kubernetes namespaces, and ExternalSecrets. These must be cleaned up **before** running `terraform destroy`, or Terraform will hang waiting for VPC subnets and security groups to be released.
-
-### Step 1: Delete ExternalSecrets and ClusterSecretStore
+Tear down the dedicated dev lab when you have finished the checks above. Confirm your AWS account and Kubernetes context before deleting resources. Capture the dev VPC ID while the cluster still exists.
 
 ```bash
-kubectl delete externalsecret --all -n dev
-kubectl delete clustersecretstore aws-secrets-manager
+aws sts get-caller-identity
+kubectl config current-context
+VPC_ID=$(aws eks describe-cluster --name "$EKS_CLUSTER" --region "$AWS_REGION" \
+  --query 'cluster.resourcesVpcConfig.vpcId' --output text)
+printf 'Dev VPC: %s\n' "$VPC_ID"
 ```
 
-### Step 2: Uninstall Helm Charts
-
-Remove in reverse order of installation:
+### Step 1: Remove app resources that provision load balancers
 
 ```bash
-helm uninstall external-secrets -n external-secrets
-helm uninstall argocd -n argocd
-helm uninstall aws-load-balancer-controller -n kube-system
+kubectl get applications.argoproj.io -A
+kubectl get ingress,svc -A
 ```
 
-### Step 3: Delete Namespaces
+A fresh Module 3 cluster has no course applications or external load balancers. If you deployed any, remove the lab ArgoCD Applications and their managed resources so automated sync cannot recreate them. Delete any remaining lab Ingresses and `LoadBalancer` Services while the AWS Load Balancer Controller is still running. Leave resources outside this lab in place. [EKS deletion prerequisites](https://docs.aws.amazon.com/eks/latest/userguide/delete-cluster.html)
+
+### Step 2: Verify load balancer cleanup in the dev VPC
 
 ```bash
-kubectl delete namespace argocd external-secrets dev --ignore-not-found
+aws elbv2 describe-load-balancers --region "$AWS_REGION" \
+  --query "LoadBalancers[?VpcId=='${VPC_ID:?Capture the dev VPC ID first}'].[LoadBalancerName,Type,State.Code]" \
+  --output json
 ```
 
-### Step 4: Verify No ALBs Remain
+Wait for the lab’s ALBs and NLBs to disappear before uninstalling the controller. If one remains, inspect its Kubernetes resource events and the controller logs. If Terraform later reports that a subnet or security group has dependencies, see the [destroy runbook](RUNBOOK-DESTROY.md).
 
-ALBs created by the ALB Controller are AWS resources that block VPC deletion. Wait 2–3 minutes for them to fully delete:
+### Step 3: Delete ExternalSecrets and the ClusterSecretStore
 
 ```bash
-aws elbv2 describe-load-balancers --region us-east-1 \
-  --query "LoadBalancers[].LoadBalancerArn" --output text
+kubectl -n dev delete externalsecret db-credentials jwt-secret --ignore-not-found
+kubectl delete clustersecretstore aws-secrets-manager --ignore-not-found
 ```
 
-If any ALBs are listed, wait and check again. **Do NOT proceed until ALBs are gone.**
+### Step 4: Uninstall Helm releases and remove lab namespaces
 
-> **Why?** The ALB Controller creates Elastic Network Interfaces (ENIs) in your VPC subnets. If ALBs exist when Terraform deletes the VPC, it will hang with "subnet has dependencies" errors.
+Run the Helm commands one at a time. The `GODEBUG=http2client=0` prefix makes Helm use HTTP/1.1 for that command. This worked around the HTTP/2 stream error seen while Helm was looking up a release in this lab.
+
+```bash
+GODEBUG=http2client=0 helm uninstall external-secrets -n external-secrets --ignore-not-found
+GODEBUG=http2client=0 helm uninstall argocd -n argocd --ignore-not-found
+GODEBUG=http2client=0 helm uninstall aws-load-balancer-controller -n kube-system --ignore-not-found
+```
+
+After all three uninstalls succeed, delete the lab namespaces and verify that the lookup returns no rows.
+
+```bash
+kubectl delete namespace argocd external-secrets dev --ignore-not-found --timeout=5m
+kubectl get namespace argocd external-secrets dev --ignore-not-found
+```
 
 ### Step 5: Run Terraform Destroy
 
 **Option A: GitHub Actions (recommended)**
 
 1. Go to `infra` repo → **Actions** → **Terraform Infrastructure**
-2. Click **Run workflow**
+2. Click **Run workflow** and select `main`
 3. Select `destroy` from the action dropdown
 4. Type `destroy` in the confirmation field
 5. Click **Run workflow** → Approve in the `dev` environment gate
@@ -831,24 +819,28 @@ If any ALBs are listed, wait and check again. **Do NOT proceed until ALBs are go
 
 ```bash
 cd ~/devops/zenpharma/infra/envs/dev
+terraform init
+terraform plan -destroy
 terraform destroy
 ```
 
-Type `yes` when prompted. This takes 10–15 minutes.
+Use the same backend and required inputs as in section 3.1. Review the destroy plan, then type `yes` to confirm.
 
-### Step 6: Verify Cleanup
+### Step 6: Verify cleanup
+
+Check that Terraform reported a successful destroy. With access to the same initialized backend, `terraform state list` should show no remaining managed dev resources. Verify the lab cluster, RDS instance, and captured VPC in AWS.
 
 ```bash
-aws eks list-clusters --region us-east-1
-aws rds describe-db-instances --region us-east-1 \
-  --query 'DBInstances[].DBInstanceIdentifier'
-aws ec2 describe-vpcs --region us-east-1 \
-  --query 'Vpcs[?Tags].VpcId'
+aws eks list-clusters --region "$AWS_REGION" \
+  --query "clusters[?@=='${EKS_CLUSTER:?Set EKS_CLUSTER as shown in section 3.1}']" --output json
+aws rds describe-db-instances --region "$AWS_REGION" \
+  --query "DBInstances[?DBInstanceIdentifier=='pharma-dev-postgres'].DBInstanceIdentifier" --output json
+aws ec2 describe-vpcs --region "$AWS_REGION" \
+  --filters "Name=vpc-id,Values=${VPC_ID:?Capture the dev VPC ID before teardown}" \
+  --query 'Vpcs[].VpcId' --output json
 ```
 
-All should return empty results.
-
-> **End of Module 3.** Infrastructure is destroyed. Recreate it before Module 4.
+Each query should return `[]`. Keep the shared Terraform backend for the next recreation. See the [recreate runbook](RUNBOOK-RECREATE.md) when you need the cluster again, using the region and readiness checks from section 3.1.
 
 ---
 
@@ -857,7 +849,7 @@ All should return empty results.
 | What We Built | Details |
 |--------------|---------|
 | **EKS Cluster** | Recreated from Terraform (same as Module 1, now via CI/CD or local apply) |
-| **Bootstrap Scripts** | 6 Python scripts added to infra repo for automated cluster setup |
+| **Bootstrap Scripts** | Optional course helpers for cluster setup and later deployment |
 | **AWS Load Balancer Controller** | Helm chart in `kube-system`, watches Ingress resources, creates AWS ALBs via IRSA |
 | **ArgoCD** | Helm chart in `argocd` namespace, GitOps CD controller with gitops repo registered |
 | **External Secrets Operator** | Helm chart in `external-secrets` namespace, syncs AWS Secrets Manager into K8s Secrets |
@@ -866,7 +858,7 @@ All should return empty results.
 
 | Tag | Repos |
 |-----|-------|
-| `module-3.2-bootstrap-scripts` | infra |
+| `module-3.2-bootstrap-scripts` | infra, if you added the scripts |
 | `module-3.4-argocd-bootstrap` | gitops |
 
-> **Next:** [Module 4 — Dockerize & Build CI/CD for Frontend](MODULE-4-DOCKERIZE-AND-BUILD-CICD-FOR-FRONTEND.md)
+> **Next:** [Module 4 — Dockerize & Build CI/CD for Frontend on macOS](MODULE-4-DOCKERIZE-AND-BUILD-CICD-FOR-FRONTEND-MACOS.md)

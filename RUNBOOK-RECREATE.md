@@ -17,12 +17,12 @@ Step-by-step instructions to bring the DEV environment back up from zero after a
 - You are in the `infra` repo root directory
 
 ```bash
-cd /path/to/zenpharma/infra
+cd ~/devops/zenpharma/infra
 
 export ENV=dev
 export CLUSTER_NAME=pharma-${ENV}-cluster
-export AWS_REGION=us-east-1
-export TF_STATE_BUCKET=zen-pharma-terraform-state-ravdy
+export AWS_REGION=ap-southeast-2
+export TF_STATE_BUCKET=zen-pharma-terraform-state-aneeshas
 ```
 
 ---
@@ -30,6 +30,15 @@ export TF_STATE_BUCKET=zen-pharma-terraform-state-ravdy
 ## Phase 1 — Terraform: Provision All AWS Infrastructure
 
 This creates: VPC, EKS cluster + node group, RDS PostgreSQL, ECR repositories, IAM roles, and Secrets Manager entries.
+
+Before running Terraform, verify the S3 state bucket belongs to the demo account.
+
+```bash
+aws s3api head-bucket --bucket "$TF_STATE_BUCKET" \
+  --region "$AWS_REGION" --expected-bucket-owner 810995309001
+```
+
+If you deliberately removed the bucket after a successful destroy, recreate it with `bash ~/devops/zenpharma/utils/aws-setup.sh` before running Terraform. If the bucket disappeared before destroy completed, recover the existing state first.
 
 ### Option A — GitHub Actions (recommended for course demo)
 
@@ -48,7 +57,7 @@ terraform init
 terraform plan \
   -var="db_password=<your-db-password>" \
   -var="jwt_secret=<your-jwt-secret>" \
-  -var="github_org=<your-github-org>" \
+  -var="github_org=AneeshAS" \
   -out=tfplan
 
 terraform apply tfplan
@@ -89,7 +98,7 @@ python3 scripts/01_install_prerequisites.py
 
 This script will prompt you for:
 - `CLUSTER_NAME` → `pharma-dev-cluster`
-- `AWS_REGION` → `us-east-1`
+- `AWS_REGION` → `ap-southeast-2`
 - `ALB_CONTROLLER_ROLE_ARN` → from Terraform outputs or IAM console
 
 It will:

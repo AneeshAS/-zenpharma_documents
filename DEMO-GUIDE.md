@@ -7,7 +7,7 @@
 >
 > **Setup before any demo:**
 > ```bash
-> aws eks update-kubeconfig --region us-east-1 --name pharma-dev-cluster --alias dev
+> aws eks update-kubeconfig --region ap-southeast-2 --name pharma-dev-cluster --alias dev
 > kubectl config use-context dev
 > ```
 
@@ -56,7 +56,7 @@
 # 1. Show the cluster
 aws eks describe-cluster \
   --name pharma-dev-cluster \
-  --region us-east-1 \
+  --region ap-southeast-2 \
   --query 'cluster.{Name:name, Version:version, Status:status, Endpoint:endpoint}' \
   --output table
 
@@ -87,19 +87,19 @@ kubectl get ns
 
 ```bash
 # Show the Terraform environment structure
-ls /Users/ravdsun/devops/zenpharma/infra/envs/
+ls ~/devops/zenpharma/infra/envs/
 # Expected: dev/  (qa/ and prod/ would exist in full multi-env setup)
 
 # Show what each env folder contains
-ls /Users/ravdsun/devops/zenpharma/infra/envs/dev/
+ls ~/devops/zenpharma/infra/envs/dev/
 # Expected: backend.tf  main.tf  terraform.tfvars  variables.tf
 
 # Show the S3 state key — each env has its own state file
-grep "key" /Users/ravdsun/devops/zenpharma/infra/envs/dev/backend.tf
+grep "key" ~/devops/zenpharma/infra/envs/dev/backend.tf
 # Expected: key = "envs/dev/terraform.tfstate"
 
 # Show gitops has per-env values files
-ls /Users/ravdsun/devops/zenpharma/gitops/envs/dev/ | head -5
+ls ~/devops/zenpharma/gitops/envs/dev/ | head -5
 # Expected: values-api-gateway.yaml  values-auth-service.yaml  ...
 
 # Show Kubernetes namespaces
@@ -211,7 +211,7 @@ kubectl config get-contexts
 
 # Show how you'd add another environment
 echo "Command to add qa cluster (not running — showing the command):"
-echo "aws eks update-kubeconfig --region us-east-1 --name pharma-qa-cluster --alias qa"
+echo "aws eks update-kubeconfig --region ap-southeast-2 --name pharma-qa-cluster --alias qa"
 
 # Show the current context in action
 kubectl config current-context
@@ -273,25 +273,25 @@ kubectl get pods -n dev -l app.kubernetes.io/name=auth-service -w
 
 ```bash
 # 1. Show the reusable workflow — this is the shared build logic for all 8 Java services
-cat /Users/ravdsun/devops/zenpharma/backend/.github/workflows/_java-build.yml | head -60
+cat ~/devops/zenpharma/backend/.github/workflows/_java-build.yml | head -60
 # Point out: inputs (service-name, ecr-repository), jobs (build stages)
 
 # 2. Show a service CI file that CALLS the reusable workflow
-cat /Users/ravdsun/devops/zenpharma/backend/.github/workflows/ci-api-gateway.yml
+cat ~/devops/zenpharma/backend/.github/workflows/ci-api-gateway.yml
 # Point out: uses: ./.github/workflows/_java-build.yml — 5 lines replaces 200
 
 # 3. Show the image tag strategy
 grep "IMAGE_TAG\|GITHUB_SHA" \
-  /Users/ravdsun/devops/zenpharma/backend/.github/workflows/_java-build.yml | head -5
+  ~/devops/zenpharma/backend/.github/workflows/_java-build.yml | head -5
 # Expected: sha-${GITHUB_SHA::7}
 
 # 4. Show the GitOps update step (pipeline commits to gitops — never runs kubectl)
 grep -A10 "Update image tag" \
-  /Users/ravdsun/devops/zenpharma/backend/.github/workflows/ci-api-gateway.yml
+  ~/devops/zenpharma/backend/.github/workflows/ci-api-gateway.yml
 # Expected: yq e ".image.tag = ..." then git commit + push to gitops repo
 
 # 5. In GitHub Actions UI — show a recent successful run
-# Navigate: https://github.com/zenpharma/backend → Actions → ci-api-gateway
+# Navigate: https://github.com/AneeshAS/backend → Actions → ci-api-gateway
 # Click a green run → show stages: Build → Security Gates → Deploy DEV
 ```
 
@@ -311,13 +311,13 @@ grep -A10 "Update image tag" \
 
 ```bash
 # TIER 1: Show build-time secrets are referenced in the workflow (not the values)
-grep "secrets\." /Users/ravdsun/devops/zenpharma/backend/.github/workflows/_java-build.yml \
+grep "secrets\." ~/devops/zenpharma/backend/.github/workflows/_java-build.yml \
   | grep -v "^#" | sort -u
 # Expected: secrets.AWS_ACCOUNT_ID  secrets.SONAR_TOKEN  secrets.GITOPS_TOKEN
 
 # TIER 2: Show environment-scoped secrets referenced in deploy job
 grep "environment:\|DEV_DB\|DEV_JWT" \
-  /Users/ravdsun/devops/zenpharma/infra/.github/workflows/terraform.yml | head -8
+  ~/devops/zenpharma/infra/.github/workflows/terraform.yml | head -8
 # Expected: environment: dev  DEV_DB_PASSWORD  DEV_JWT_SECRET
 
 # TIER 3: Show runtime secrets — pods get them from Secrets Manager via ESO
@@ -326,7 +326,7 @@ kubectl get externalsecret -n dev
 
 # Show the ClusterSecretStore (ESO's connection to Secrets Manager)
 kubectl get clustersecretstore -o yaml | grep -A10 "provider:"
-# Expected: aws: service: SecretsManager  region: us-east-1
+# Expected: aws: service: SecretsManager  region: ap-southeast-2
 
 # Show the actual Kubernetes Secrets that ESO created
 kubectl get secrets -n dev | grep -v "default\|argocd\|helm"
@@ -352,24 +352,24 @@ kubectl get secret jwt-secret -n dev -o jsonpath='{.data}' \
 
 ```bash
 # Show app repo (backend) branching — feature → develop → main
-cd /Users/ravdsun/devops/zenpharma/backend
+cd ~/devops/zenpharma/backend
 git log --oneline --graph --all | head -15
 # Expected: commits on develop and main branches
 
 # Show CI triggers on develop but not main directly
-grep "branches:" /Users/ravdsun/devops/zenpharma/backend/.github/workflows/ci-api-gateway.yml
+grep "branches:" ~/devops/zenpharma/backend/.github/workflows/ci-api-gateway.yml
 # Expected: branches: [develop, 'release/**']
 
 # Show path filters — only api-gateway changes trigger api-gateway pipeline
-grep -A5 "paths:" /Users/ravdsun/devops/zenpharma/backend/.github/workflows/ci-api-gateway.yml
+grep -A5 "paths:" ~/devops/zenpharma/backend/.github/workflows/ci-api-gateway.yml
 # Expected: paths: ['api-gateway/**', '.github/workflows/ci-api-gateway.yml']
 
 # Show infra repo branching — feature → main directly (no develop)
-cd /Users/ravdsun/devops/zenpharma/infra
+cd ~/devops/zenpharma/infra
 git log --oneline --graph --all | head -10
 
 # Show infra CI triggers on main only
-grep "branches:" /Users/ravdsun/devops/zenpharma/infra/.github/workflows/terraform.yml
+grep "branches:" ~/devops/zenpharma/infra/.github/workflows/terraform.yml
 # Expected: branches: [main]
 ```
 
@@ -441,18 +441,18 @@ aws iam get-role --role-name pharma-dev-github-actions-role \
 
 # Step 3 — Show the workflow uses id-token: write (OIDC permission)
 grep -A5 "permissions:" \
-  /Users/ravdsun/devops/zenpharma/backend/.github/workflows/ci-api-gateway.yml
+  ~/devops/zenpharma/backend/.github/workflows/ci-api-gateway.yml
 # Expected: id-token: write  (allows GitHub to issue a JWT for OIDC)
 
 # Step 4 — Show there are NO static AWS keys in the frontend/backend workflows
 grep -r "AWS_ACCESS_KEY_ID\|AWS_SECRET_ACCESS_KEY" \
-  /Users/ravdsun/devops/zenpharma/frontend/.github/ \
-  /Users/ravdsun/devops/zenpharma/backend/.github/ 2>/dev/null
+  ~/devops/zenpharma/frontend/.github/ \
+  ~/devops/zenpharma/backend/.github/ 2>/dev/null
 # Expected: no output (zero static key references)
 
 # Step 5 — Show how the role ARN is constructed dynamically (not stored as a secret)
 grep "role-to-assume\|AWS_ACCOUNT_ID" \
-  /Users/ravdsun/devops/zenpharma/backend/.github/workflows/_java-build.yml | head -5
+  ~/devops/zenpharma/backend/.github/workflows/_java-build.yml | head -5
 # Expected: role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/pharma-dev-github-actions-role
 # AWS_ACCOUNT_ID is not a credential — it's just a 12-digit number, safe to store as a variable
 ```
@@ -555,7 +555,7 @@ kubectl get deployment api-gateway -n dev \
 
 ```bash
 # Step 1 — Show the single shared chart structure
-ls /Users/ravdsun/devops/zenpharma/gitops/helm-charts/templates/
+ls ~/devops/zenpharma/gitops/helm-charts/templates/
 # Expected: _helpers.tpl  configmap.yaml  deployment.yaml  hpa.yaml
 #           ingress.yaml  service.yaml  serviceaccount.yaml
 
@@ -566,14 +566,14 @@ helm list -n dev
 # Step 3 — Show the values file override pattern
 echo "=== api-gateway in dev ==="
 grep "image:\|replicaCount:\|resources:" \
-  /Users/ravdsun/devops/zenpharma/gitops/envs/dev/values-api-gateway.yaml | head -8
+  ~/devops/zenpharma/gitops/envs/dev/values-api-gateway.yaml | head -8
 
 # Step 4 — Show _helpers.tpl (the non-rendered template file)
-cat /Users/ravdsun/devops/zenpharma/gitops/helm-charts/templates/_helpers.tpl
+cat ~/devops/zenpharma/gitops/helm-charts/templates/_helpers.tpl
 # Expected: define "pharma-service.fullname", "pharma-service.labels", etc.
 
 # Step 5 — Prove the math: without Helm = 9 services × 6 resources × 3 envs = 162 YAML files
-echo "With Helm: $(ls /Users/ravdsun/devops/zenpharma/gitops/helm-charts/templates/ | wc -l) template files serve all services in all environments"
+echo "With Helm: $(ls ~/devops/zenpharma/gitops/helm-charts/templates/ | wc -l) template files serve all services in all environments"
 echo "Without Helm: would need 9 × 6 × 3 = 162 separate YAML files"
 ```
 
@@ -599,10 +599,10 @@ kubectl port-forward svc/argocd-server -n argocd 8080:443 &
 
 ```bash
 # Step 1 — Show current replica count in gitops values
-grep "replicaCount" /Users/ravdsun/devops/zenpharma/gitops/envs/dev/values-pharma-ui.yaml
+grep "replicaCount" ~/devops/zenpharma/gitops/envs/dev/values-pharma-ui.yaml
 
 # Step 2 — Show the ArgoCD Application manifest
-cat /Users/ravdsun/devops/zenpharma/gitops/argocd/apps/dev/api-gateway-app.yaml | grep -A10 "syncPolicy"
+cat ~/devops/zenpharma/gitops/argocd/apps/dev/api-gateway-app.yaml | grep -A10 "syncPolicy"
 # Expected: automated: prune: true  selfHeal: true
 
 # Step 3 — LIVE DEMO: manually scale pharma-ui to 0 and watch ArgoCD revert it
@@ -637,7 +637,7 @@ kubectl get applications -n argocd
 # Step 1 — Show the AppProject (the policy)
 kubectl get appproject -n argocd pharma -o yaml | grep -A30 "spec:"
 # Expected:
-#   sourceRepos: ['https://github.com/zenpharma/gitops.git']
+#   sourceRepos: ['https://github.com/AneeshAS/gitops.git']
 #   destinations: [{namespace: dev}, {namespace: qa}, {namespace: prod}]
 
 # Step 2 — Show Applications (the deployment units) that reference the project
@@ -667,19 +667,19 @@ echo "Applications: $(kubectl get applications -n argocd --no-headers | wc -l)"
 # Step 1 — Show what image is currently running in dev
 kubectl get deployment pharma-ui -n dev \
   -o jsonpath='{.spec.template.spec.containers[0].image}'
-# Expected: 873135413040.dkr.ecr.us-east-1.amazonaws.com/pharma-ui:sha-xxxxxxx
+# Expected: 810995309001.dkr.ecr.ap-southeast-2.amazonaws.com/pharma-ui:sha-xxxxxxx
 
 # Step 2 — Show the same tag in the gitops values file
-grep "tag:" /Users/ravdsun/devops/zenpharma/gitops/envs/dev/values-pharma-ui.yaml
+grep "tag:" ~/devops/zenpharma/gitops/envs/dev/values-pharma-ui.yaml
 # Expected: tag: sha-xxxxxxx  ← matches what is running
 
 # Step 3 — Show the promotion workflow exists
-ls /Users/ravdsun/devops/zenpharma/frontend/.github/workflows/ 2>/dev/null || \
-  ls /Users/ravdsun/devops/zenpharma/backend/.github/workflows/ | grep promote
+ls ~/devops/zenpharma/frontend/.github/workflows/ 2>/dev/null || \
+  ls ~/devops/zenpharma/backend/.github/workflows/ | grep promote
 # Expected: promote-qa.yml  promote-prod.yml
 
 # Step 4 — Show the audit trail in gitops git log
-cd /Users/ravdsun/devops/zenpharma/gitops
+cd ~/devops/zenpharma/gitops
 git log --oneline envs/dev/values-pharma-ui.yaml | head -5
 # Expected: recent commits like "ci(dev): update pharma-ui → sha-abc1234"
 
@@ -690,7 +690,7 @@ echo "Promotion = updating a YAML pointer. The image is the same binary, not reb
 
 ### Say This
 
-> "Look at the image tag in the running pod and in the gitops values file — they're identical. `sha-9791f17` — the first 7 characters of the git commit that built this image. When we promote to QA, we take that same tag and write it into `envs/qa/values-pharma-ui.yaml`. ArgoCD deploys it to the QA namespace. The image itself is never rebuilt. The binary that ran in dev for 48 hours and passed QA testing is exactly the binary that goes to production. The entire promotion history is in git — every image promotion is a commit with an author, timestamp, and the exact tag that was promoted. Full audit trail, no spreadsheet."
+> "Look at the image tag in the running pod and in the gitops values file — they're identical. The tag shows the first 7 characters of the git commit that built this image. When we promote to QA, we take that same tag and write it into `envs/qa/values-pharma-ui.yaml`. ArgoCD deploys it to the QA namespace. The image itself is never rebuilt. The binary that ran in dev for 48 hours and passed QA testing is exactly the binary that goes to production. The entire promotion history is in git — every image promotion is a commit with an author, timestamp, and the exact tag that was promoted. Full audit trail, no spreadsheet."
 
 ---
 
@@ -702,25 +702,27 @@ echo "Promotion = updating a YAML pointer. The image is the same binary, not reb
 
 ```bash
 # Show frontend multi-stage Dockerfile
-cat /Users/ravdsun/devops/zenpharma/frontend/Dockerfile
+cat ~/devops/zenpharma/frontend/Dockerfile
 # Point out Stage 1 (node:22-alpine) and Stage 2 (nginx:1.25-alpine)
 
 echo "---"
 
 # Show backend single-stage Dockerfile (JRE only — no JDK)
-cat /Users/ravdsun/devops/zenpharma/backend/api-gateway/Dockerfile
+cat ~/devops/zenpharma/backend/api-gateway/Dockerfile
 # Point out: eclipse-temurin:17-jre (not JDK), non-root user
 
 echo "---"
 
-# Show the size impact — compare builder vs final layer
-docker inspect 873135413040.dkr.ecr.us-east-1.amazonaws.com/pharma-ui:sha-9791f17 \
-  --format '{{.Size}}' 2>/dev/null \
-  | awk '{printf "Final image size: %.1f MB\n", $1/1024/1024}' \
-  || echo "node:22-alpine = ~200MB   →   Final nginx image = ~25MB"
+# Read the deployed image tag, then check its stored size in Sydney ECR
+IMAGE=$(kubectl -n dev get deployment pharma-ui -o jsonpath='{.spec.template.spec.containers[0].image}')
+if [[ "$IMAGE" == 810995309001.dkr.ecr.ap-southeast-2.amazonaws.com/pharma-ui:* ]]; then
+  aws ecr describe-images --region ap-southeast-2 --registry-id 810995309001 \
+    --repository-name pharma-ui --image-ids "imageTag=${IMAGE##*:}" \
+    --query 'imageDetails[0].imageSizeInBytes' --output text
+fi
 
 # Show non-root user in backend Dockerfile
-grep "USER\|useradd\|groupadd" /Users/ravdsun/devops/zenpharma/backend/api-gateway/Dockerfile
+grep "USER\|useradd\|groupadd" ~/devops/zenpharma/backend/api-gateway/Dockerfile
 # Expected: groupadd -r pharma  useradd -r -g pharma pharma  USER pharma
 ```
 
@@ -740,7 +742,7 @@ grep "USER\|useradd\|groupadd" /Users/ravdsun/devops/zenpharma/backend/api-gatew
 # Step 1 — Show the ClusterSecretStore (ESO's connection to Secrets Manager)
 kubectl get clustersecretstore -o yaml | \
   grep -A15 "spec:" | grep -A10 "provider:"
-# Expected: aws: service: SecretsManager  region: us-east-1
+# Expected: aws: service: SecretsManager  region: ap-southeast-2
 #           auth: jwt: serviceAccountRef (IRSA — not static keys)
 
 # Step 2 — Show ExternalSecrets in the dev namespace
@@ -784,7 +786,7 @@ kubectl get deployment auth-service -n dev \
 # We'll intentionally break inventory-service with a bad image tag, then diagnose it
 
 # --- BREAK IT ---
-cd /Users/ravdsun/devops/zenpharma/gitops
+cd ~/devops/zenpharma/gitops
 CURRENT_TAG=$(grep "tag:" envs/dev/values-inventory-service.yaml | awk '{print $2}')
 sed -i '' "s/tag: .*/tag: sha-broken99/" envs/dev/values-inventory-service.yaml
 git add envs/dev/values-inventory-service.yaml
@@ -880,7 +882,7 @@ curl -s -X POST http://$ALB/api/auth/login \
 ### Run This (building on Q28 if already done, or fresh)
 
 ```bash
-cd /Users/ravdsun/devops/zenpharma/gitops
+cd ~/devops/zenpharma/gitops
 
 # Show current image in gitops
 grep "tag:" envs/dev/values-pharma-ui.yaml
@@ -911,7 +913,7 @@ kubectl rollout status deployment/pharma-ui -n dev --timeout=180s
 
 ### Say This
 
-> "Three options for rollback, in order of preference. Option 1 — git revert: the rollback is a commit. Anyone can see who rolled back, when, and why. ArgoCD auto-syncs. This is the cleanest option because git stays consistent with what's running. Option 2 — ArgoCD history rollback: click the app in ArgoCD UI, select a previous revision. Fast but leaves git one commit ahead of reality — you need a followup git revert. Option 3 — `kubectl rollout undo`: fastest but puts ArgoCD in OutOfSync state. ArgoCD will try to revert your rollback because git still has the bad tag. Rollback is safe in our system because image tags are immutable — `sha-9791f17` in ECR is always the same image — and ECR keeps the last 10."
+> "Three options for rollback, in order of preference. Option 1 — git revert: the rollback is a commit. Anyone can see who rolled back, when, and why. ArgoCD auto-syncs. This is the cleanest option because git stays consistent with what's running. Option 2 — ArgoCD history rollback: click the app in ArgoCD UI, select a previous revision. Fast but leaves git one commit ahead of reality — you need a followup git revert. Option 3 — `kubectl rollout undo`: fastest but puts ArgoCD in OutOfSync state. ArgoCD will try to revert your rollback because git still has the bad tag. Rollback is safe in our system because image tags are immutable — a given tag in ECR always refers to the same image — and ECR keeps the last 10."
 
 ---
 
@@ -924,13 +926,13 @@ kubectl rollout status deployment/pharma-ui -n dev --timeout=180s
 ```bash
 # Step 1 — Show GitLeaks is configured in the PR check workflow
 grep -A5 "gitleaks\|GitLeaks\|GITLEAKS" \
-  /Users/ravdsun/devops/zenpharma/backend/.github/workflows/_java-pr-check.yml 2>/dev/null || \
+  ~/devops/zenpharma/backend/.github/workflows/_java-pr-check.yml 2>/dev/null || \
   grep -rA5 "gitleaks\|GitLeaks" \
-  /Users/ravdsun/devops/zenpharma/backend/.github/workflows/ 2>/dev/null | head -20
+  ~/devops/zenpharma/backend/.github/workflows/ 2>/dev/null | head -20
 
 # Step 2 — Show it runs BEFORE Maven (ordering matters)
 grep -n "gitleaks\|maven\|Maven\|SonarCloud" \
-  /Users/ravdsun/devops/zenpharma/backend/.github/workflows/_java-build.yml | head -10
+  ~/devops/zenpharma/backend/.github/workflows/_java-build.yml | head -10
 # Expected: GitLeaks step appears before Maven step
 
 # Step 3 — Show what GitLeaks catches — demonstrate with a test file
@@ -974,7 +976,7 @@ kubectl describe hpa api-gateway -n dev 2>/dev/null || \
 
 # Step 3 — Show the HPA config in the values file
 grep -A5 "autoscaling:" \
-  /Users/ravdsun/devops/zenpharma/gitops/envs/dev/values-api-gateway.yaml
+  ~/devops/zenpharma/gitops/envs/dev/values-api-gateway.yaml
 # Expected: enabled: false  minReplicas: 1  maxReplicas: 3  targetCPU: 70
 
 # Step 4 — Show current node count (Karpenter would change this)
@@ -1014,10 +1016,10 @@ aws eks describe-cluster \
 # Expected: 1.33
 
 # 3. EKS module version pinned in Terraform
-grep "version" /Users/ravdsun/devops/zenpharma/infra/modules/eks/main.tf 2>/dev/null | \
+grep "version" ~/devops/zenpharma/infra/modules/eks/main.tf 2>/dev/null | \
   grep -i "eks\|module" | head -3 || \
   grep "terraform-aws-modules/eks" \
-  /Users/ravdsun/devops/zenpharma/infra/envs/dev/main.tf | head -3
+  ~/devops/zenpharma/infra/envs/dev/main.tf | head -3
 # Expected: version = "~> 21.0"
 
 # 4. ArgoCD version
@@ -1036,7 +1038,7 @@ aws eks describe-addon \
   --query 'addon.addonVersion' --output text
 
 # 6. AWS provider version in use
-cd /Users/ravdsun/devops/zenpharma/infra/envs/dev
+cd ~/devops/zenpharma/infra/envs/dev
 terraform providers 2>/dev/null | grep "aws\|kubernetes" || \
   grep "required_providers" -A10 providers.tf 2>/dev/null || \
   grep "required_providers" -A10 main.tf
@@ -1057,18 +1059,18 @@ terraform providers 2>/dev/null | grep "aws\|kubernetes" || \
 ```bash
 # Step 1 — Show the current module version
 grep -r "terraform-aws-modules/eks" \
-  /Users/ravdsun/devops/zenpharma/infra/ --include="*.tf" | grep version | head -3
+  ~/devops/zenpharma/infra/ --include="*.tf" | grep version | head -3
 # Expected: version = "~> 21.0"
 
 # Step 2 — Show the current Terraform version and AWS provider constraint
-cd /Users/ravdsun/devops/zenpharma/infra/envs/dev
+cd ~/devops/zenpharma/infra/envs/dev
 terraform version
 grep "required_version\|hashicorp/aws" providers.tf 2>/dev/null || \
   grep "required_version\|hashicorp/aws" main.tf | head -5
 
 # Step 3 — Demonstrate the planning step WITHOUT applying
 # (Make a copy, bump version, run plan, see what changes)
-cp /Users/ravdsun/devops/zenpharma/infra/envs/dev/main.tf /tmp/main.tf.backup
+cp ~/devops/zenpharma/infra/envs/dev/main.tf /tmp/main.tf.backup
 # In main.tf, change: version = "~> 21.0" to version = "~> 22.0"
 # Then run: terraform init -upgrade && terraform plan
 # SHOW the plan output — specifically look for:
@@ -1088,7 +1090,7 @@ echo "4. What variables were renamed or removed?"
 echo "5. Does the plan contain any 'must be replaced' for the cluster or node groups?"
 
 # Restore (do not actually run the upgrade)
-cp /tmp/main.tf.backup /Users/ravdsun/devops/zenpharma/infra/envs/dev/main.tf
+cp /tmp/main.tf.backup ~/devops/zenpharma/infra/envs/dev/main.tf
 ```
 
 ### Say This

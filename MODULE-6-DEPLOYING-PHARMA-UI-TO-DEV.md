@@ -25,10 +25,12 @@ Or use GitHub Actions (`workflow_dispatch` → action: `apply`).
 **Update kubectl context:**
 
 ```bash
-aws eks update-kubeconfig --name pharma-dev-cluster --region us-east-1
+aws eks update-kubeconfig --name pharma-dev-cluster --region ap-southeast-2
 ```
 
-**Re-run all three bootstrap scripts from Module 3:**
+**Re-run all three bootstrap scripts from Module 3**
+
+Use the current `main` checkout of `AneeshAS/infra`. If the scripts are missing and your local `main` is clean, update it with `git -C ~/devops/zenpharma/infra pull --ff-only origin main`.
 
 ```bash
 cd ~/devops/zenpharma
@@ -61,7 +63,7 @@ ip-10-0-2-xxx.ec2.internal      Ready    <none>   1h    v1.31.x
 You should see at least 2 nodes in `Ready` status. If not, check that your EKS cluster is running in the AWS Console (EKS → Clusters) and that your `kubectl` context is set correctly:
 
 ```bash
-aws eks update-kubeconfig --name pharma-dev-cluster --region us-east-1
+aws eks update-kubeconfig --name pharma-dev-cluster --region ap-southeast-2
 ```
 
 ### Check 2: Cluster Prerequisites (ALB Controller, ArgoCD, ESO)
@@ -189,17 +191,17 @@ Also verify that the GitHub Actions secrets and variables are configured. Go to 
 
 | Secret | Purpose |
 |--------|---------|
-| `AWS_ACCOUNT_ID` | Your 12-digit AWS account number (for OIDC role ARN) |
+| `AWS_ACCOUNT_ID` | `810995309001` (for the OIDC role ARN) |
 | `GITOPS_TOKEN` | PAT with write access to the gitops repo |
 | `SONAR_TOKEN` | SonarCloud authentication token |
 
 **Variables:**
 
-| Variable | Purpose |
+| Variable | Lab value |
 |----------|---------|
-| `GITOPS_REPO` | `<your-username>/gitops` (owner/repo format) |
-| `SONAR_ORG` | SonarCloud organization key |
-| `SONAR_PROJECT_KEY_FRONTEND` | SonarCloud project key for frontend |
+| `GITOPS_REPO` | `AneeshAS/gitops` |
+| `SONAR_ORG` | `aneeshas` |
+| `SONAR_PROJECT_KEY_FRONTEND` | `AneeshAS_frontend` |
 
 > **Note:** The frontend CI uses OIDC federation to authenticate with AWS — no `AWS_ACCESS_KEY_ID` or `AWS_SECRET_ACCESS_KEY` needed. The IAM role `pharma-dev-github-actions-role` (created in Module 1) handles authentication automatically.
 
@@ -261,7 +263,7 @@ aws rds describe-db-instances \
 2. Click **Databases** → click on `pharma-dev-postgres`
 3. Under **Connectivity & security** → copy the **Endpoint**
 
-The endpoint looks like: `pharma-dev-postgres.xxxxxxxxxx.us-east-1.rds.amazonaws.com`
+The endpoint looks like: `pharma-dev-postgres.xxxxxxxxxx.ap-southeast-2.rds.amazonaws.com`
 
 ### Step 3: Run the Schema SQL (Manual)
 
@@ -379,6 +381,8 @@ Whether you used the manual or script approach, you should see this output:
 
 All 8 custom schemas plus the default `public` schema.
 
+If you connected manually, type `\dn` at the `pharmadb=>` prompt and press Enter to list the schemas. When you're done, type **`\q`** and press Enter to exit `psql`. The `--rm` flag removes the temporary `pg-client` pod when the session ends.
+
 > **This is a one-time bootstrap step.** You only run this SQL once per environment. When backend microservices start for the first time (Module 7), they will create their own tables within these schemas using their built-in migration tools (Flyway for Java services, Sequelize for Node.js).
 
 ---
@@ -387,13 +391,34 @@ All 8 custom schemas plus the default `public` schema.
 
 Now we trigger the CI pipeline that builds the pharma-ui Docker image, pushes it to ECR, and updates the gitops repo with the new image tag.
 
+### Check the DEV Configuration Before Triggering CI
+
+- Verify that the Module 1 Terraform configuration has been applied. The trust policy for `pharma-dev-github-actions-role` must include `repo:AneeshAS@10044532/frontend@1507428235:ref:refs/heads/develop`. If **Configure AWS credentials (OIDC)** fails with `sts:AssumeRoleWithWebIdentity`, check the live trust policy against that subject before rerunning CI.
+- Publish the Module 5 DEV Helm values to `AneeshAS/gitops:main`. Set `image.repository` to `810995309001.dkr.ecr.ap-southeast-2.amazonaws.com/pharma-ui`. A fresh setup starts with `image.tag: sha-pending`. The **Deploy — DEV** job replaces it with the tag published by **Docker Build & Push**. Keep the published tag if you already have a working deployment.
+- DEV delivery updates the GitOps repository directly. QA promotion is a separate manual workflow in Module 8.
+
 ### Trigger the Pipeline
 
-Push a commit to the `develop` branch to trigger the CI pipeline:
+The CI workflow in `AneeshAS/frontend` runs from the commit pushed to `develop`. Check the AWS region before triggering it:
 
 ```bash
 cd ~/devops/zenpharma/frontend
-git checkout develop
+git switch develop
+rg -n 'AWS_REGION:' .github/workflows/ci-pharma-ui.yml
+```
+
+Set `AWS_REGION: ap-southeast-2` in `.github/workflows/ci-pharma-ui.yml` if it uses a different region. Check the workflow diff. If you changed the file, commit and push that change to trigger CI:
+
+```bash
+git diff -- .github/workflows/ci-pharma-ui.yml
+git add .github/workflows/ci-pharma-ui.yml
+git commit -m "ci: use Sydney region for frontend deployment"
+git push origin develop
+```
+
+If the correct workflow is already on GitHub and you have no changes to publish, use an empty commit to trigger the first run:
+
+```bash
 git commit --allow-empty -m "trigger: initial dev deployment"
 git push origin develop
 ```
@@ -428,7 +453,7 @@ The script will ask for:
 
 | Input | Description |
 |-------|-------------|
-| **GitHub org** | Your GitHub username or organization that owns the repos |
+| **GitHub org** | `AneeshAS` |
 | **Branch** | Branch to build (default: `develop`) |
 | **Service selection** | Choose `F` for Frontend only |
 
@@ -447,7 +472,7 @@ Go to AWS Console → ECR → Repositories → `pharma-ui`. You should see a new
 Or verify via CLI:
 
 ```bash
-aws ecr describe-images --repository-name pharma-ui --region us-east-1 \
+aws ecr describe-images --repository-name pharma-ui --region ap-southeast-2 \
   --query 'imageDetails | sort_by(@, &imagePushedAt) | [-1].imageTags'
 ```
 
@@ -471,7 +496,7 @@ cat envs/dev/values-pharma-ui.yaml | grep "tag:"
   tag: sha-abc1234
 ```
 
-The tag should match the SHA from the CI pipeline. If it still shows the old tag (e.g., `sha-b8aa312`), the CI pipeline's "Update GitOps" step may have failed — check the workflow logs for errors.
+Check that `image.repository` is `810995309001.dkr.ecr.ap-southeast-2.amazonaws.com/pharma-ui` and that `image.tag` matches the tag published by the CI run. If the tag has not changed, check the workflow's **Update image tag — DEV** step.
 
 ---
 
@@ -479,9 +504,9 @@ The tag should match the SHA from the CI pipeline. If it still shows the old tag
 
 The image is in ECR and the gitops repo has the correct tag. Now we tell ArgoCD to deploy it.
 
-### Step 1: Update Placeholder URLs Before Applying
+### Step 1: Verify the GitOps URL Before Applying
 
-Before applying, make sure both the AppProject and Application manifest have your **actual GitHub URL** — not the `<your-username>` placeholder.
+Before applying, make sure both the AppProject and Application manifest use `https://github.com/AneeshAS/gitops.git`.
 
 Check and update `argocd/apps/dev/pharma-ui-app.yaml`:
 
@@ -489,14 +514,20 @@ Check and update `argocd/apps/dev/pharma-ui-app.yaml`:
 grep repoURL ~/devops/zenpharma/gitops/argocd/apps/dev/pharma-ui-app.yaml
 ```
 
-If it shows `<your-username>`, update it to your actual org name (e.g., `zenpharma`):
+Use this value for the lab:
 
 ```yaml
 source:
-  repoURL: https://github.com/zenpharma/gitops.git   # ← your actual org name
+  repoURL: https://github.com/AneeshAS/gitops.git
 ```
 
-Also verify the AppProject matches:
+Set `spec.sourceRepos` in `argocd/projects/pharma-project.yaml` to the same clone URL. If the live AppProject still uses an older URL, apply the corrected manifest before applying the Application:
+
+```bash
+kubectl apply -f ~/devops/zenpharma/gitops/argocd/projects/pharma-project.yaml
+```
+
+Verify the live AppProject matches:
 
 ```bash
 kubectl get appproject pharma -n argocd -o jsonpath='{.spec.sourceRepos}' && echo ""
@@ -504,12 +535,12 @@ kubectl get appproject pharma -n argocd -o jsonpath='{.spec.sourceRepos}' && ech
 
 > **Important:** The `repoURL` in the Application manifest must **exactly match** one of the URLs in the AppProject's `sourceRepos`. If they don't match — even by one character — ArgoCD will reject the Application with `not permitted in project`. This is the most common first-deployment error.
 
-If you updated the file, commit and push:
+If you updated either manifest, commit and push:
 
 ```bash
 cd ~/devops/zenpharma/gitops
-git add .
-git commit -m "fix: update repoURL placeholders with actual GitHub org"
+git add argocd/apps/dev/pharma-ui-app.yaml argocd/projects/pharma-project.yaml
+git commit -m "fix: use the lab GitOps repository URL"
 git push origin main
 ```
 
@@ -565,10 +596,10 @@ The script will ask for:
 | Input | Description |
 |-------|-------------|
 | **Target environment** | Select `dev` |
-| **GitHub username** | Your GitHub username (replaces placeholder in the app manifest) |
+| **GitHub username** | `AneeshAS` |
 | **Service selection** | Choose `F` for Frontend only |
 
-The script reads the Application YAML from `gitops/argocd/apps/dev/pharma-ui-app.yaml`, replaces the `your-github-username` placeholder with your actual GitHub username, and applies it via `kubectl apply`. It then polls every 15 seconds (up to 10 minutes) until ArgoCD reports `Synced` and `Healthy`.
+The script reads the Application YAML from `gitops/argocd/apps/dev/pharma-ui-app.yaml` and applies it via `kubectl apply`. Confirm the saved `repoURL` in Step 1 before running the script. It then polls every 15 seconds (up to 10 minutes) until ArgoCD reports `Synced` and `Healthy`.
 
 > **Why use a script?** The manual approach is a single `kubectl apply` — very simple. The script adds value when deploying multiple services at once (Module 7), where it applies manifests in dependency order and monitors all of them in parallel.
 
@@ -652,7 +683,7 @@ kubectl get ingress -n dev
 **Expected output:**
 ```
 NAME         CLASS   HOSTS   ADDRESS                                              PORTS   AGE
-pharma-ui    alb     *       k8s-pharmadev-xxxxxxxx-xxxxxxxxxx.us-east-1.elb.amazonaws.com   80      2m
+pharma-ui    alb     *       k8s-pharmadev-xxxxxxxx-xxxxxxxxxx.ap-southeast-2.elb.amazonaws.com   80      2m
 ```
 
 The `ADDRESS` column shows the ALB hostname. If it is blank, the AWS Load Balancer Controller is still provisioning the ALB — wait 2-3 minutes and check again.
@@ -677,7 +708,7 @@ kubectl get ingress pharma-ui -n dev -o jsonpath='{.status.loadBalancer.ingress[
 
 **Expected output:**
 ```
-k8s-pharmadev-xxxxxxxx-xxxxxxxxxx.us-east-1.elb.amazonaws.com
+k8s-pharmadev-xxxxxxxx-xxxxxxxxxx.ap-southeast-2.elb.amazonaws.com
 ```
 
 > **Why does the ALB take 2-3 minutes?** The AWS Load Balancer Controller creates an Application Load Balancer in AWS, configures target groups, registers targets, and waits for health checks to pass. This involves several AWS API calls and provisioning steps.
@@ -718,7 +749,7 @@ If all checks pass, you will see:
 ============================================
   ALL CHECKS PASSED
 
-  Application URL : http://k8s-pharmadev-xxxxxxxx-xxxxxxxxxx.us-east-1.elb.amazonaws.com/
+  Application URL : http://k8s-pharmadev-xxxxxxxx-xxxxxxxxxx.ap-southeast-2.elb.amazonaws.com/
   ArgoCD UI       : https://localhost:8080
                     (kubectl port-forward svc/argocd-server -n argocd 8080:443)
 ============================================
@@ -738,7 +769,7 @@ http://<alb-hostname>/
 
 For example:
 ```
-http://k8s-pharmadev-xxxxxxxx-xxxxxxxxxx.us-east-1.elb.amazonaws.com/
+http://k8s-pharmadev-xxxxxxxx-xxxxxxxxxx.ap-southeast-2.elb.amazonaws.com/
 ```
 
 You should see the **ZenPharma dashboard** — the pharma-ui React application served by Nginx inside the Kubernetes pod.
