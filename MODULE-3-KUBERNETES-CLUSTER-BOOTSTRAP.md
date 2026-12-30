@@ -496,7 +496,7 @@ cd ~/devops/zenpharma
 python3 infra/scripts/02_bootstrap_argocd.py
 ```
 
-If prompted, use target environment `dev`, the exact HTTPS repo URL, your GitHub username, and the read-only PAT. Confirm the resulting project’s source, destination, and resource permissions against Step 3.
+If prompted, use target environment `dev`, `https://github.com/AneeshAS/gitops.git`, username `AneeshAS`, and the read-only PAT. Confirm the resulting project’s source, destination, and resource permissions against Step 3.
 
 > **Tag `gitops` repo: `module-3.4-argocd-bootstrap`**
 > ```bash
@@ -861,4 +861,4 @@ Each query should return `[]`. Keep the shared Terraform backend for the next re
 | `module-3.2-bootstrap-scripts` | infra, if you added the scripts |
 | `module-3.4-argocd-bootstrap` | gitops |
 
-> **Next:** [Module 4 — Dockerize & Build CI/CD for Frontend](MODULE-4-DOCKERIZE-AND-BUILD-CICD-FOR-FRONTEND.md)
+> **Next:** [Module 4 — Dockerize & Build CI/CD for Frontend on macOS](MODULE-4-DOCKERIZE-AND-BUILD-CICD-FOR-FRONTEND-MACOS.md)

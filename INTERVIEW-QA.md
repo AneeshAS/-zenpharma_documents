@@ -156,8 +156,8 @@ We started directly with AWS Load Balancer Controller — ingress-nginx was neve
 **📋 In Our Project:**
 
 ```bash
-aws eks update-kubeconfig --region us-east-1 --name pharma-dev-cluster
-aws eks update-kubeconfig --region us-east-1 --name pharma-qa-cluster
+aws eks update-kubeconfig --region ap-southeast-2 --name pharma-dev-cluster
+aws eks update-kubeconfig --region ap-southeast-2 --name pharma-qa-cluster
 kubectl config get-contexts
 kubectl config use-context <context-name>
 ```
@@ -172,7 +172,7 @@ kubectl config use-context <context-name>
 > export AWS_PROFILE=zenpharma-prod
 >
 > # Pull the kubeconfig for that account's cluster
-> aws eks update-kubeconfig --region us-east-1 --name pharma-prod-cluster --alias prod
+> aws eks update-kubeconfig --region ap-southeast-2 --name pharma-prod-cluster --alias prod
 >
 > # Switch context
 > kubectl config use-context prod
@@ -589,7 +589,7 @@ Single shared Helm chart at `gitops/helm-charts/` with templates for Deployment,
 > **Source** — where to get the desired state:
 > ```yaml
 > source:
->   repoURL: https://github.com/zenpharma/gitops.git
+>   repoURL: https://github.com/AneeshAS/gitops.git
 >   targetRevision: HEAD
 >   path: helm-charts
 >   helm:
@@ -735,7 +735,7 @@ Currently ArgoCD manages only the cluster it's installed on (using `https://kube
 > type: Opaque
 > stringData:
 >   name: pharma-prod
->   server: https://prod-eks-api.us-east-1.eks.amazonaws.com
+>   server: https://prod-eks-api.ap-southeast-2.eks.amazonaws.com
 >   config: |
 >     { 'bearerToken': '...', 'tlsClientConfig': { 'caData': '...' } }
 > ```
@@ -837,7 +837,7 @@ ESO controller runs in `external-secrets` namespace. `ClusterSecretStore` refere
 >   provider:
 >     aws:
 >       service: SecretsManager
->       region: us-east-1
+>       region: ap-southeast-2
 >       auth:
 >         jwt:   # IRSA — pod identity, no static keys
 >           serviceAccountRef: { name: external-secrets, namespace: external-secrets }
@@ -1232,7 +1232,7 @@ The EKS module is pinned to `terraform-aws-modules/eks/aws ~> 21.0` in `infra/mo
 
 ```bash
 # ─── Cluster connectivity ────────────────────────────────────────────────────
-aws eks update-kubeconfig --region us-east-1 --name pharma-dev-cluster
+aws eks update-kubeconfig --region ap-southeast-2 --name pharma-dev-cluster
 kubectl config use-context <context-name>
 
 # ─── Diagnostics ─────────────────────────────────────────────────────────────
@@ -1256,8 +1256,14 @@ aws ecr batch-delete-image --repository-name pharma-ui \
   --image-ids "$(aws ecr list-images --repository-name pharma-ui \
   --query 'imageIds' --output json)"
 
-# ─── Terraform lock release ───────────────────────────────────────────────────
-aws s3 rm s3://zen-pharma-terraform-state-ravdy/envs/dev/terraform.tfstate.tflock
+# ─── Check the DEV Terraform lock ─────────────────────────────────────────────
+aws s3api list-objects-v2 \
+  --region ap-southeast-2 \
+  --bucket zen-pharma-terraform-state-aneeshas \
+  --expected-bucket-owner 810995309001 \
+  --prefix envs/dev/terraform.tfstate.tflock \
+  --query 'Contents[].{Key:Key,LastModified:LastModified}' \
+  --output json
 
 # ─── Get ALB DNS ─────────────────────────────────────────────────────────────
 kubectl get ingress pharma-ui -n dev -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'

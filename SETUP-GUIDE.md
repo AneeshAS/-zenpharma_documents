@@ -28,7 +28,7 @@ Configure your AWS CLI with an account that has admin access:
 aws configure
 # AWS Access Key ID:     <your personal admin key>
 # AWS Secret Access Key: <your personal admin secret>
-# Default region:        us-east-1
+# Default region:        ap-southeast-2
 # Default output format: json
 
 # Verify
@@ -41,15 +41,15 @@ aws sts get-caller-identity
 
 ## Values Reference
 
-Two tables — fill in Phase 1 values before starting, Phase 2 values while Terraform runs.
+Use the demo values below and supply the credentials for your own account.
 
 ### Phase 1 — Required Before Terraform Can Run
 
 | Placeholder | Your Value | How to Get It |
 |---|---|---|
-| `<YOUR-GITHUB-USERNAME>` | | Your GitHub username or org name |
-| `<YOUR-AWS-ACCOUNT-ID>` | | `aws sts get-caller-identity --query Account --output text` |
-| `<YOUR-TF-STATE-BUCKET>` | | Name you pick (must be globally unique, e.g. `zen-pharma-tf-YOURNAME`) |
+| GitHub owner | `AneeshAS` | Demo GitHub repositories |
+| AWS account | `810995309001` | `aws sts get-caller-identity --query Account --output text` |
+| Terraform state bucket | `zen-pharma-terraform-state-aneeshas` | Configured in `infra/envs/dev/backend.tf` |
 | `<TF-IAM-ACCESS-KEY-ID>` | | From Step 1a — `aws iam create-access-key` output |
 | `<TF-IAM-SECRET-ACCESS-KEY>` | | From Step 1a — `aws iam create-access-key` output |
 | `<YOUR-DB-PASSWORD>` | | Strong password you choose for RDS |
@@ -60,9 +60,9 @@ Two tables — fill in Phase 1 values before starting, Phase 2 values while Terr
 | Placeholder | Your Value | How to Get It |
 |---|---|---|
 | `<YOUR-GITOPS-TOKEN>` | | GitHub PAT — Step 6 |
-| `<YOUR-SONAR-ORG>` | | SonarCloud org key — Step 7 |
-| `<YOUR-SONAR-PROJECT-FRONTEND>` | | SonarCloud project key for pharma-ui |
-| `<YOUR-SONAR-PROJECT-BACKEND>` | | SonarCloud project key for backend |
+| SonarCloud organization | `aneeshas` | Step 7 |
+| Frontend SonarCloud project | `AneeshAS_frontend` | Project key for pharma-ui |
+| Backend SonarCloud project | `AneeshAS_backend` | Project key for backend |
 | `<YOUR-SONAR-TOKEN>` | | SonarCloud API token |
 
 ---
@@ -110,26 +110,26 @@ Two tables — fill in Phase 1 values before starting, Phase 2 values while Terr
 
 Terraform manages all AWS infrastructure except these two, which must exist before Terraform can run:
 
-- **IAM user `terraform-user`** — GitHub Actions uses its access keys to run Terraform
+- **IAM user `terraform-admin`** — GitHub Actions uses its access keys to run Terraform
 - **S3 bucket** — stores Terraform state files
 
-We create IAM first, then configure AWS CLI with those credentials, then create the S3 bucket — so everything from this point runs under `terraform-user`.
+We create IAM first, then configure AWS CLI with those credentials, then create the S3 bucket — so everything from this point runs under `terraform-admin`.
 
-### 1a. Create IAM User `terraform-user`
+### 1a. Create IAM User `terraform-admin`
 
 Run this with your personal AWS admin credentials (whatever is currently in `aws configure`):
 
 ```bash
 # Create the user
-aws iam create-user --user-name terraform-user
+aws iam create-user --user-name terraform-admin
 
 # Attach AdministratorAccess (needed to create EKS, RDS, IAM roles, VPC, etc.)
 aws iam attach-user-policy \
-  --user-name terraform-user \
+  --user-name terraform-admin \
   --policy-arn arn:aws:iam::aws:policy/AdministratorAccess
 
 # Create access keys — COPY THE OUTPUT NOW, you cannot retrieve it again
-aws iam create-access-key --user-name terraform-user
+aws iam create-access-key --user-name terraform-admin
 ```
 
 Output:
@@ -146,58 +146,28 @@ Save both values — you need them in two places:
 - **Step 4a** → GitHub Secrets (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`)
 - **Right now** → configure AWS CLI (next step)
 
-### 1b. Configure AWS CLI with `terraform-user`
+### 1b. Configure AWS CLI with `terraform-admin`
 
-Switch your AWS CLI to use `terraform-user` credentials so the S3 bucket is created under the same identity that Terraform will use:
+Switch your AWS CLI to use `terraform-admin` credentials so the S3 bucket is created under the same identity that Terraform will use:
 
 ```bash
 aws configure
 # AWS Access Key ID:     <AccessKeyId from above>
 # AWS Secret Access Key: <SecretAccessKey from above>
-# Default region:        us-east-1
+# Default region:        ap-southeast-2
 # Default output format: json
 
-# Verify you are now acting as terraform-user
+# Verify you are now acting as terraform-admin
 aws sts get-caller-identity
-# "Arn" should show: arn:aws:iam::<account-id>:user/terraform-user
+# "Arn" should show: arn:aws:iam::810995309001:user/terraform-admin
 ```
 
 ### 1c. Create the S3 State Bucket
 
-Now running as `terraform-user`:
+The DEV backend uses `zen-pharma-terraform-state-aneeshas` in Sydney. For a new lab or a rebuild after a completed destroy, the local setup script creates and verifies the bucket settings.
 
 ```bash
-export TF_STATE_BUCKET=<YOUR-TF-STATE-BUCKET>
-export AWS_REGION=us-east-1
-
-# Create bucket
-aws s3api create-bucket \
-  --bucket $TF_STATE_BUCKET \
-  --region $AWS_REGION
-
-# Enable versioning (allows recovery from accidental state corruption)
-aws s3api put-bucket-versioning \
-  --bucket $TF_STATE_BUCKET \
-  --versioning-configuration Status=Enabled
-
-# Enable server-side encryption
-aws s3api put-bucket-encryption \
-  --bucket $TF_STATE_BUCKET \
-  --server-side-encryption-configuration '{
-    "Rules": [{
-      "ApplyServerSideEncryptionByDefault": {
-        "SSEAlgorithm": "AES256"
-      }
-    }]
-  }'
-
-# Block all public access
-aws s3api put-public-access-block \
-  --bucket $TF_STATE_BUCKET \
-  --public-access-block-configuration \
-    BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
-
-echo "State bucket ready: $TF_STATE_BUCKET"
+bash ~/devops/zenpharma/utils/aws-setup.sh
 ```
 
 ---
@@ -218,43 +188,29 @@ After forking, clone all four to your laptop:
 ```bash
 mkdir zenpharma && cd zenpharma
 
-git clone https://github.com/<YOUR-GITHUB-USERNAME>/infra
-git clone https://github.com/<YOUR-GITHUB-USERNAME>/frontend
-git clone https://github.com/<YOUR-GITHUB-USERNAME>/backend
-git clone https://github.com/<YOUR-GITHUB-USERNAME>/gitops
+git clone https://github.com/AneeshAS/infra
+git clone https://github.com/AneeshAS/frontend
+git clone https://github.com/AneeshAS/backend
+git clone https://github.com/AneeshAS/gitops
 ```
 
 ---
 
-## Step 3: Update Infra Code — S3 Bucket Name
+## Step 3: Verify the Terraform Backend
 
-The only code change needed before Terraform can run is updating the S3 backend configuration with your bucket name.
+Verify the demo backend before running Terraform. The expected bucket is `zen-pharma-terraform-state-aneeshas`, the region is `ap-southeast-2`, and the state key is `envs/dev/terraform.tfstate`.
 
 ```bash
-cd infra
-
-# Replace the original bucket name with yours
-sed -i '' "s/zen-pharma-terraform-state-ravdy/<YOUR-TF-STATE-BUCKET>/g" \
-  envs/dev/backend.tf
-
-# Verify
-grep "bucket" envs/dev/backend.tf
-# Expected: bucket = "<YOUR-TF-STATE-BUCKET>"
-
-# Commit and push
-git add envs/dev/backend.tf
-git commit -m "chore: update S3 state bucket to my account"
-git push origin main
+cd ~/devops/zenpharma/infra
+grep -E '^[[:space:]]*(bucket|key|region|use_lockfile)[[:space:]]*=' envs/dev/backend.tf
 ```
-
-> That is the only file that needs to change before Terraform runs. The GitHub org and account ID are passed via GitHub Secrets and Variables — no hardcoded values needed.
 
 ---
 
 ## Step 4: Configure the Infra Repository in GitHub
 
 This is where you add everything GitHub Actions needs to run Terraform. Do all of this at:
-`https://github.com/<YOUR-GITHUB-USERNAME>/infra → Settings`
+`https://github.com/AneeshAS/infra → Settings`
 
 ### 4a. Add Repository Secrets
 
@@ -269,10 +225,7 @@ This is where you add everything GitHub Actions needs to run Terraform. Do all o
 
 **Settings → Secrets and variables → Actions → Variables → New repository variable**
 
-| Variable Name | Value |
-|---|---|
-| `GH_ORG` | `<YOUR-GITHUB-USERNAME>` |
-| `TF_STATE_BUCKET` | `<YOUR-TF-STATE-BUCKET>` |
+Set `TF_AUTO_APPLY` to `true` if you want matching pushes to `main` to queue Apply. The workflow gets the GitHub owner from the repository context and the state bucket from `infra/envs/dev/backend.tf`.
 
 ### 4c. Create the `dev` GitHub Environment
 
@@ -305,7 +258,7 @@ Still on the `dev` environment page → **Environment secrets → Add secret**
 
 The infra pipeline triggers on push to `main`. The commit you made in Step 3 already triggered it — go check:
 
-`https://github.com/<YOUR-GITHUB-USERNAME>/infra → Actions`
+`https://github.com/AneeshAS/infra → Actions`
 
 If it didn't trigger (GitHub sometimes delays), make a trivial commit:
 
@@ -406,7 +359,7 @@ SonarCloud provides static code analysis (SAST). Both the frontend and backend p
 5. Select `frontend` and `backend` repos to import
 6. Choose the **Free plan**
 
-Your organisation key is typically your GitHub username. Save as `<YOUR-SONAR-ORG>`.
+Use `aneeshas` for the demo SonarCloud organization key.
 
 ### 7c. Create the Frontend Project
 
@@ -414,18 +367,18 @@ Your organisation key is typically your GitHub username. Save as `<YOUR-SONAR-OR
 2. Click **Set Up** → choose **With GitHub Actions**
 3. **IMPORTANT:** Go to **Administration → Analysis Method → Disable Automatic Analysis**
    > If Automatic Analysis is ON, SonarCloud will conflict with the CI pipeline and both will fail.
-4. Note the `projectKey` shown (typically `<YOUR-SONAR-ORG>_frontend`)
+4. Note the `projectKey` shown (the demo value is `AneeshAS_frontend`)
 
-Save as `<YOUR-SONAR-PROJECT-FRONTEND>`.
+Save as `AneeshAS_frontend`.
 
 ### 7d. Create the Backend Project
 
 Repeat for `backend`:
 1. Click **+** → **Analyze new project** → select `backend`
 2. **With GitHub Actions** → **Disable Automatic Analysis**
-3. Note the `projectKey` (typically `<YOUR-SONAR-ORG>_backend`)
+3. Note the `projectKey` (the demo value is `AneeshAS_backend`)
 
-Save as `<YOUR-SONAR-PROJECT-BACKEND>`.
+Save as `AneeshAS_backend`.
 
 ### 7e. Generate a SonarCloud Token
 
@@ -437,44 +390,21 @@ Save as `<YOUR-SONAR-TOKEN>`.
 
 ---
 
-## Step 8: Update GitOps Repository Code
+## Step 8: Verify the GitOps Repository
 
-The gitops repo has the original AWS account ID (`873135413040`) and GitHub org (`zenpharma`) hardcoded in image URLs and ArgoCD application files. Replace them with yours.
+The DEV Helm values should use ECR images from `810995309001.dkr.ecr.ap-southeast-2.amazonaws.com`. The Argo CD Applications and AppProject should use `https://github.com/AneeshAS/gitops.git`.
 
 ```bash
-cd gitops
-
-export OLD_ACCOUNT=873135413040
-export NEW_ACCOUNT=<YOUR-AWS-ACCOUNT-ID>
-export OLD_ORG=zenpharma
-export NEW_ORG=<YOUR-GITHUB-USERNAME>
-
-# Replace AWS account ID in all Helm values files (ECR image URLs)
-find envs/ -name "values-*.yaml" | xargs sed -i '' \
-  "s/${OLD_ACCOUNT}/${NEW_ACCOUNT}/g"
-
-# Replace GitHub org in all ArgoCD Application files (gitops repo URL)
-find argocd/apps/ -name "*.yaml" | xargs sed -i '' \
-  "s|https://github.com/${OLD_ORG}/gitops.git|https://github.com/${NEW_ORG}/gitops.git|g"
-
-# Verify
-echo "--- ECR URLs (should show your account ID) ---"
-grep -r "repository:" envs/dev/ | head -3
-
-echo "--- ArgoCD repoURLs (should show your GitHub username) ---"
-grep -r "repoURL" argocd/apps/dev/ | head -3
-
-# Commit and push
-git add .
-git commit -m "chore: update AWS account ID and GitHub org to my values"
-git push origin main
+cd ~/devops/zenpharma/gitops
+rg -n 'repository:' envs/dev/values-*.yaml
+rg -n 'repoURL:|sourceRepos:|github.com/' argocd/apps/dev argocd/projects/pharma-project.yaml
 ```
 
 ---
 
 ## Step 9: Configure Frontend Repository
 
-Go to: `https://github.com/<YOUR-GITHUB-USERNAME>/frontend → Settings`
+Go to: `https://github.com/AneeshAS/frontend → Settings`
 
 ### 9a. Add Repository Secrets
 
@@ -482,7 +412,7 @@ Go to: `https://github.com/<YOUR-GITHUB-USERNAME>/frontend → Settings`
 
 | Secret Name | Value | Purpose |
 |---|---|---|
-| `AWS_ACCOUNT_ID` | `<YOUR-AWS-ACCOUNT-ID>` | Constructs the OIDC IAM role ARN for ECR push |
+| `AWS_ACCOUNT_ID` | `810995309001` | Constructs the OIDC IAM role ARN for ECR push |
 | `SONAR_TOKEN` | `<YOUR-SONAR-TOKEN>` | SonarCloud authentication |
 | `GITOPS_TOKEN` | `<YOUR-GITOPS-TOKEN>` | Commits image tags to gitops repo |
 
@@ -492,9 +422,9 @@ Go to: `https://github.com/<YOUR-GITHUB-USERNAME>/frontend → Settings`
 
 | Variable Name | Value | Purpose |
 |---|---|---|
-| `GITOPS_REPO` | `<YOUR-GITHUB-USERNAME>/gitops` | Target repo for image tag commits |
-| `SONAR_ORG` | `<YOUR-SONAR-ORG>` | SonarCloud organisation key |
-| `SONAR_PROJECT_KEY_FRONTEND` | `<YOUR-SONAR-PROJECT-FRONTEND>` | SonarCloud project key |
+| `GITOPS_REPO` | `AneeshAS/gitops` | Target repo for image tag commits |
+| `SONAR_ORG` | `aneeshas` | SonarCloud organisation key |
+| `SONAR_PROJECT_KEY_FRONTEND` | `AneeshAS_frontend` | SonarCloud project key |
 
 ### 9c. Create the `dev` GitHub Environment
 
@@ -508,7 +438,7 @@ Go to: `https://github.com/<YOUR-GITHUB-USERNAME>/frontend → Settings`
 
 ## Step 10: Configure Backend Repository
 
-Go to: `https://github.com/<YOUR-GITHUB-USERNAME>/backend → Settings`
+Go to: `https://github.com/AneeshAS/backend → Settings`
 
 ### 10a. Add Repository Secrets
 
@@ -516,7 +446,7 @@ Go to: `https://github.com/<YOUR-GITHUB-USERNAME>/backend → Settings`
 
 | Secret Name | Value | Purpose |
 |---|---|---|
-| `AWS_ACCOUNT_ID` | `<YOUR-AWS-ACCOUNT-ID>` | Constructs the OIDC IAM role ARN for ECR push |
+| `AWS_ACCOUNT_ID` | `810995309001` | Constructs the OIDC IAM role ARN for ECR push |
 | `SONAR_TOKEN` | `<YOUR-SONAR-TOKEN>` | SonarCloud authentication |
 | `GITOPS_TOKEN` | `<YOUR-GITOPS-TOKEN>` | Commits image tags to gitops repo |
 
@@ -526,9 +456,9 @@ Go to: `https://github.com/<YOUR-GITHUB-USERNAME>/backend → Settings`
 
 | Variable Name | Value | Purpose |
 |---|---|---|
-| `GITOPS_REPO` | `<YOUR-GITHUB-USERNAME>/gitops` | Target repo for image tag commits |
-| `SONAR_ORG` | `<YOUR-SONAR-ORG>` | SonarCloud organisation key |
-| `SONAR_PROJECT_KEY_BACKEND` | `<YOUR-SONAR-PROJECT-BACKEND>` | SonarCloud project key |
+| `GITOPS_REPO` | `AneeshAS/gitops` | Target repo for image tag commits |
+| `SONAR_ORG` | `aneeshas` | SonarCloud organisation key |
+| `SONAR_PROJECT_KEY_BACKEND` | `AneeshAS_backend` | SonarCloud project key |
 
 ### 10c. Create the `dev` GitHub Environment
 
@@ -601,7 +531,7 @@ python3 --version          # >= 3.9
 # EKS cluster is ACTIVE
 aws eks describe-cluster \
   --name pharma-dev-cluster \
-  --region us-east-1 \
+  --region ap-southeast-2 \
   --query 'cluster.status' \
   --output text
 # Expected: ACTIVE
@@ -630,7 +560,7 @@ Terraform created the AWS infrastructure but did not install anything inside Kub
 
 ```bash
 aws eks update-kubeconfig \
-  --region us-east-1 \
+  --region ap-southeast-2 \
   --name pharma-dev-cluster \
   --alias dev
 
@@ -647,7 +577,7 @@ python3 scripts/01_install_prerequisites.py
 
 Prompts:
 - **CLUSTER_NAME** → `pharma-dev-cluster` (Enter for default)
-- **AWS_REGION** → `us-east-1` (Enter for default)
+- **AWS_REGION** → `ap-southeast-2` (Enter for default)
 - **ALB_CONTROLLER_ROLE_ARN** → get from AWS:
   ```bash
   aws iam list-roles --query "Roles[?contains(RoleName,'alb-controller')].Arn" --output text
@@ -668,7 +598,7 @@ python3 scripts/02_bootstrap_argocd.py
 ```
 
 Prompts:
-- **GITOPS_REPO_URL** → `https://github.com/<YOUR-GITHUB-USERNAME>/gitops.git`
+- **GITOPS_REPO_URL** → `https://github.com/AneeshAS/gitops.git`
 - **GITHUB_TOKEN** → `<YOUR-GITOPS-TOKEN>`
 
 What it does: installs ArgoCD, registers your gitops repo, creates the `pharma` AppProject.
@@ -716,7 +646,7 @@ RDS was created by Terraform but the schemas are empty.
 aws rds describe-db-instances \
   --query "DBInstances[?contains(DBInstanceIdentifier,'pharma-dev')].Endpoint.Address" \
   --output text
-# Example: pharma-dev-postgres.abc123.us-east-1.rds.amazonaws.com
+# Example: pharma-dev-postgres.abc123.ap-southeast-2.rds.amazonaws.com
 ```
 
 ### 14b. Run the Schema Init Script
@@ -853,14 +783,17 @@ Open `http://$ALB_URL` in your browser.
 
 ## Step 17: Troubleshooting
 
-### Terraform Apply Fails — `Error creating S3 bucket`
+### Terraform Cannot Access the S3 State Bucket
 
-The bucket name is taken (S3 names are globally unique). Choose a different name:
+Verify that the AWS CLI is using the demo account and that the configured bucket exists in Sydney.
+
 ```bash
-export TF_STATE_BUCKET=zen-pharma-tf-<yourname>-2026
-sed -i '' "s/zen-pharma-terraform-state-ravdy/$TF_STATE_BUCKET/g" infra/envs/dev/backend.tf
-git add infra/envs/dev/backend.tf && git commit -m "fix: use unique bucket name" && git push
+aws sts get-caller-identity --query Account --output text
+aws s3api head-bucket --bucket zen-pharma-terraform-state-aneeshas \
+  --region ap-southeast-2 --expected-bucket-owner 810995309001
 ```
+
+If a previous teardown ended with the state bucket missing and infrastructure still exists, recover the original state before continuing. For a new lab or after a completed destroy, see Step 1c.
 
 ### Terraform Apply Fails — `Provider produced inconsistent final plan`
 
@@ -868,10 +801,7 @@ Transient AWS API issue. In GitHub Actions → click **Re-run failed jobs**.
 
 ### S3 State Lock Stuck
 
-If a pipeline was cancelled mid-run, the lock file remains:
-```bash
-aws s3 rm s3://<YOUR-TF-STATE-BUCKET>/envs/dev/terraform.tfstate.tflock
-```
+Follow [LAB-12](LABS-TROUBLESHOOTING.md#lab-12-terraform-state-lock-stuck) to check whether a lock exists and confirm the Terraform operation that created it has ended.
 
 ### Pod in `ImagePullBackOff`
 
@@ -879,9 +809,9 @@ ECR URL in values file doesn't match your account ID:
 ```bash
 kubectl describe pod <pod-name> -n dev | grep "Events:" -A10
 
-# Fix: verify you replaced 873135413040 in gitops/envs/dev/values-*.yaml
+# Verify the image repository matches the demo ECR registry
 grep "repository:" gitops/envs/dev/values-pharma-ui.yaml
-# Should show your account ID
+# Expected registry: 810995309001.dkr.ecr.ap-southeast-2.amazonaws.com
 ```
 
 ### Pod in `CrashLoopBackOff`
@@ -932,42 +862,41 @@ kubectl patch application pharma-ui-dev -n argocd \
 
 Use this as a final checklist before triggering Terraform.
 
-### `<YOUR-GITHUB-USERNAME>/infra`
+### `AneeshAS/infra`
 
 | Type | Name | Value |
 |---|---|---|
-| Secret | `AWS_ACCESS_KEY_ID` | `terraform-user` access key (from Step 1a) |
-| Secret | `AWS_SECRET_ACCESS_KEY` | `terraform-user` secret key (from Step 1a) |
-| Variable | `GH_ORG` | `<YOUR-GITHUB-USERNAME>` |
-| Variable | `TF_STATE_BUCKET` | `<YOUR-TF-STATE-BUCKET>` |
+| Secret | `AWS_ACCESS_KEY_ID` | `terraform-admin` access key (from Step 1a) |
+| Secret | `AWS_SECRET_ACCESS_KEY` | `terraform-admin` secret key (from Step 1a) |
+| Variable | `TF_AUTO_APPLY` | Optional. Set to `true` to queue Apply from matching pushes to `main`. |
 | Env Secret (`dev`) | `DEV_DB_PASSWORD` | `<YOUR-DB-PASSWORD>` |
 | Env Secret (`dev`) | `DEV_JWT_SECRET` | `<YOUR-JWT-SECRET>` |
 
-### `<YOUR-GITHUB-USERNAME>/frontend`
+### `AneeshAS/frontend`
 
 | Type | Name | Value |
 |---|---|---|
-| Secret | `AWS_ACCOUNT_ID` | `<YOUR-AWS-ACCOUNT-ID>` |
+| Secret | `AWS_ACCOUNT_ID` | `810995309001` |
 | Secret | `SONAR_TOKEN` | `<YOUR-SONAR-TOKEN>` |
 | Secret | `GITOPS_TOKEN` | `<YOUR-GITOPS-TOKEN>` |
-| Variable | `GITOPS_REPO` | `<YOUR-GITHUB-USERNAME>/gitops` |
-| Variable | `SONAR_ORG` | `<YOUR-SONAR-ORG>` |
-| Variable | `SONAR_PROJECT_KEY_FRONTEND` | `<YOUR-SONAR-PROJECT-FRONTEND>` |
+| Variable | `GITOPS_REPO` | `AneeshAS/gitops` |
+| Variable | `SONAR_ORG` | `aneeshas` |
+| Variable | `SONAR_PROJECT_KEY_FRONTEND` | `AneeshAS_frontend` |
 
-### `<YOUR-GITHUB-USERNAME>/backend`
+### `AneeshAS/backend`
 
 | Type | Name | Value |
 |---|---|---|
-| Secret | `AWS_ACCOUNT_ID` | `<YOUR-AWS-ACCOUNT-ID>` |
+| Secret | `AWS_ACCOUNT_ID` | `810995309001` |
 | Secret | `SONAR_TOKEN` | `<YOUR-SONAR-TOKEN>` |
 | Secret | `GITOPS_TOKEN` | `<YOUR-GITOPS-TOKEN>` |
-| Variable | `GITOPS_REPO` | `<YOUR-GITHUB-USERNAME>/gitops` |
-| Variable | `SONAR_ORG` | `<YOUR-SONAR-ORG>` |
-| Variable | `SONAR_PROJECT_KEY_BACKEND` | `<YOUR-SONAR-PROJECT-BACKEND>` |
+| Variable | `GITOPS_REPO` | `AneeshAS/gitops` |
+| Variable | `SONAR_ORG` | `aneeshas` |
+| Variable | `SONAR_PROJECT_KEY_BACKEND` | `AneeshAS_backend` |
 
-### `<YOUR-GITHUB-USERNAME>/gitops` (code changes, no secrets)
+### `AneeshAS/gitops` (code changes, no secrets)
 
 | File | Change |
 |---|---|
-| `envs/dev/values-*.yaml` (all 9) | Replace `873135413040` with `<YOUR-AWS-ACCOUNT-ID>` |
-| `argocd/apps/dev/*.yaml` (all apps) | Replace `zenpharma/gitops.git` with `<YOUR-GITHUB-USERNAME>/gitops.git` |
+| `envs/dev/values-*.yaml` (all 9) | Use `810995309001.dkr.ecr.ap-southeast-2.amazonaws.com` |
+| `argocd/apps/dev/*.yaml` (all apps) | Use `https://github.com/AneeshAS/gitops.git` |

@@ -1,224 +1,176 @@
 # ZenPharma — Cluster Destroy Runbook
 
-Step-by-step instructions to cleanly destroy the DEV environment without leaving orphaned AWS resources.
-
-> **Why this order matters**  
-> Terraform does not know about Kubernetes resources created by Helm (ArgoCD, ESO, ALB Controller).  
-> If the ALB Load Balancer still exists when `terraform destroy` runs, the VPC will fail to delete because AWS won't remove a VPC that still has an active Load Balancer. Similarly, ECR repositories with images must be force-deleted manually or via the AWS CLI before Terraform can remove them.
-
----
+Use this runbook to tear down the ZenPharma DEV lab in AWS account `810995309001`, Sydney (`ap-southeast-2`). Keep the AWS Load Balancer Controller running until the load balancer disappears. Keep the Terraform state bucket until Terraform Destroy succeeds and the infrastructure checks pass.
 
 ## Prerequisites
 
-- `kubectl` pointing at the target cluster
-- `aws` CLI authenticated to the correct account
-- `helm` CLI installed
-- The `ENV` variable below must match your environment (`dev` or `qa`)
+- AWS CLI authenticated to account `810995309001`
+- `kubectl` and Helm installed
+- Access to the `AneeshAS/infra` GitHub Actions workflow
+
+Set these values in the same Bash terminal you will use for cleanup:
 
 ```bash
-export ENV=dev
-export CLUSTER_NAME=pharma-${ENV}-cluster
-export AWS_REGION=us-east-1
+export AWS_REGION=ap-southeast-2
+export AWS_ACCOUNT_ID=810995309001
+export CLUSTER_NAME=pharma-dev-cluster
+export TF_STATE_BUCKET=zen-pharma-terraform-state-aneeshas
+export TF_STATE_KEY=envs/dev/terraform.tfstate
+export KUBE_CONTEXT="arn:aws:eks:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${CLUSTER_NAME}"
+
+aws sts get-caller-identity --region "$AWS_REGION" --query Account --output text
 ```
 
----
+Continue once the account shown is `810995309001`.
 
-## Step 1 — Verify Cluster Connectivity
+## Step 1 — Verify cluster connectivity
 
 ```bash
-aws eks update-kubeconfig --region $AWS_REGION --name $CLUSTER_NAME
-kubectl get nodes
+aws eks update-kubeconfig --region "$AWS_REGION" --name "$CLUSTER_NAME"
+kubectl --context "$KUBE_CONTEXT" get nodes
+
+VPC_ID=$(aws eks describe-cluster --region "$AWS_REGION" --name "$CLUSTER_NAME" \
+  --query cluster.resourcesVpcConfig.vpcId --output text)
+printf 'Lab VPC %s\n' "$VPC_ID"
 ```
 
-All nodes should show `Ready`. If the cluster is already gone, skip to [Step 6](#step-6--force-delete-ecr-images).
+Verify that `VPC_ID` contains the cluster's VPC ID. If the cluster has already been destroyed, skip Steps 2–5.
 
----
+## Step 2 — Delete Argo CD Applications
 
-## Step 2 — Delete ArgoCD Applications
-
-ArgoCD manages Helm releases. Deleting applications through ArgoCD (not kubectl) ensures proper cleanup order.
+Deleting the lab Applications lets Argo CD remove the resources it manages. Leave the controllers running while deletion finishes.
 
 ```bash
-# List all ArgoCD apps in all namespaces
-kubectl get applications -n argocd
+kubectl --context "$KUBE_CONTEXT" -n argocd get applications.argoproj.io
 
-# Delete apps for this environment (adjust names to match your actual apps)
-kubectl delete application pharma-ui-dev      -n argocd --ignore-not-found
-kubectl delete application pharma-ui-qa       -n argocd --ignore-not-found
-kubectl delete application api-gateway-dev    -n argocd --ignore-not-found
-kubectl delete application auth-service-dev   -n argocd --ignore-not-found
-# ... repeat for all registered apps
+kubectl --context "$KUBE_CONTEXT" -n argocd delete applications.argoproj.io \
+  pharma-ui-dev api-gateway-dev auth-service-dev drug-catalog-service-dev \
+  inventory-service-dev manufacturing-service-dev notification-service-dev \
+  qc-service-dev supplier-service-dev \
+  --ignore-not-found --wait=true --timeout=5m
+
+kubectl --context "$KUBE_CONTEXT" -n argocd get applications.argoproj.io
+kubectl --context "$KUBE_CONTEXT" -n dev get pods,services,ingresses
 ```
 
-Wait until all application pods are gone:
+Check that the Applications are gone. If you also deployed QA or PROD in this lab cluster, delete those Applications before proceeding.
+
+## Step 3 — Delete remaining Ingresses and wait for the ALB
 
 ```bash
-kubectl get pods -n dev
-kubectl get pods -n qa
+kubectl --context "$KUBE_CONTEXT" -n dev delete ingress pharma-ui api-gateway \
+  --ignore-not-found --wait=true --timeout=5m
+kubectl --context "$KUBE_CONTEXT" -n argocd delete ingress argocd-server-ingress \
+  --ignore-not-found --wait=true --timeout=5m
+
+kubectl --context "$KUBE_CONTEXT" get ingress -A
+kubectl --context "$KUBE_CONTEXT" get services -A --field-selector=spec.type=LoadBalancer
+
+aws elbv2 describe-load-balancers --region "$AWS_REGION" \
+  --query "LoadBalancers[?VpcId=='${VPC_ID}'].{Name:LoadBalancerName,State:State.Code}" \
+  --output json
 ```
 
----
+Check for any remaining lab Ingress or `LoadBalancer` Service. Repeat the AWS check until it returns `[]` for the lab VPC before uninstalling the controller.
 
-## Step 3 — Delete Ingress Objects (Release ALB)
-
-The ALB is provisioned by the AWS Load Balancer Controller in response to `Ingress` resources. Deleting the Ingress tells the controller to de-provision the ALB.
+## Step 4 — Remove External Secrets objects and uninstall the Helm releases
 
 ```bash
-# Delete all ingresses in the app namespaces
-kubectl delete ingress --all -n dev  --ignore-not-found
-kubectl delete ingress --all -n qa   --ignore-not-found
-kubectl delete ingress --all -n prod --ignore-not-found
+kubectl --context "$KUBE_CONTEXT" -n dev delete externalsecrets.external-secrets.io \
+  db-credentials jwt-secret --ignore-not-found --timeout=2m
+kubectl --context "$KUBE_CONTEXT" delete clustersecretstore aws-secrets-manager \
+  --ignore-not-found --timeout=2m
+
+helm uninstall external-secrets -n external-secrets --kube-context "$KUBE_CONTEXT" \
+  --ignore-not-found --wait --timeout 5m
+helm uninstall argocd -n argocd --kube-context "$KUBE_CONTEXT" \
+  --ignore-not-found --wait --timeout 5m
+helm uninstall aws-load-balancer-controller -n kube-system --kube-context "$KUBE_CONTEXT" \
+  --ignore-not-found --wait --timeout 5m
 ```
 
-Wait for the ALB to disappear in the AWS Console (EC2 → Load Balancers) or use:
+## Step 5 — Delete the lab namespaces
 
 ```bash
-# Poll until no ALBs with the cluster tag remain
-aws elbv2 describe-load-balancers \
-  --query "LoadBalancers[?contains(LoadBalancerName,'pharma-${ENV}')].LoadBalancerArn" \
-  --output text
+kubectl --context "$KUBE_CONTEXT" delete namespace dev argocd external-secrets \
+  --ignore-not-found --timeout=5m
+kubectl --context "$KUBE_CONTEXT" get namespaces
 ```
 
-This may take **2–5 minutes**. Do not proceed until the output is empty.
+If you created `qa` or `prod` as part of this lab, delete those lab namespaces after their Applications and Ingresses are gone.
 
----
+## Step 6 — Delete the lab ECR repositories and images
 
-## Step 4 — Uninstall Helm Charts
-
-Uninstall in reverse dependency order: application charts first, then platform charts.
+The Terraform ECR module requires repositories to be empty before it can delete them. For full lab teardown, `--force` permanently deletes each listed repository and all its images. The loop targets account `810995309001` in Sydney and stops on any error other than a repository that is already gone.
 
 ```bash
-# Platform charts
-helm uninstall aws-load-balancer-controller -n kube-system  --ignore-not-found
-helm uninstall external-secrets             -n external-secrets --ignore-not-found
-helm uninstall argocd                       -n argocd        --ignore-not-found
-```
-
----
-
-## Step 5 — Delete Namespaces
-
-```bash
-kubectl delete namespace dev            --ignore-not-found
-kubectl delete namespace qa             --ignore-not-found
-kubectl delete namespace prod           --ignore-not-found
-kubectl delete namespace argocd         --ignore-not-found
-kubectl delete namespace external-secrets --ignore-not-found
-```
-
-Wait for all namespaces to be fully terminated:
-
-```bash
-kubectl get namespaces
-# Should show only: default, kube-system, kube-public, kube-node-lease
-```
-
----
-
-## Step 6 — Force-Delete ECR Images
-
-Terraform cannot delete an ECR repository that still has images. You must delete all images first, or use `force_delete = true` in the ECR module (not set by default).
-
-Run this for every repository in your environment:
-
-```bash
-# List all repos
-aws ecr describe-repositories \
-  --query 'repositories[*].repositoryName' --output text
-
-# Delete all images in a repo (repeat for each)
-REPOS=(
-  api-gateway
-  auth-service
-  drug-catalog-service
-  inventory-service
-  manufacturing-service
-  notification-service
-  pharma-ui
-  supplier-service
-  qc-service
-)
-
-for REPO in "${REPOS[@]}"; do
-  echo "Clearing images from: $REPO"
-  IMAGE_IDS=$(aws ecr list-images \
-    --repository-name "$REPO" \
-    --query 'imageIds[*]' \
-    --output json)
-
-  if [ "$IMAGE_IDS" != "[]" ]; then
-    aws ecr batch-delete-image \
-      --repository-name "$REPO" \
-      --image-ids "$IMAGE_IDS"
-    echo "  Cleared: $REPO"
+for repo in api-gateway auth-service drug-catalog-service inventory-service \
+  manufacturing-service notification-service pharma-ui supplier-service qc-service; do
+  if result=$(aws ecr delete-repository \
+    --region ap-southeast-2 \
+    --registry-id 810995309001 \
+    --repository-name "$repo" \
+    --force 2>&1); then
+    printf 'Deleted %s and its images\n' "$repo"
+  elif [[ $result == *RepositoryNotFoundException* ]]; then
+    printf 'Already gone: %s\n' "$repo"
   else
-    echo "  Empty already: $REPO"
+    printf 'Failed to delete %s. Stop here and check the error.\n%s\n' "$repo" "$result" >&2
+    break
   fi
 done
+
+aws ecr describe-repositories --region ap-southeast-2 --registry-id 810995309001 \
+  --query 'repositories[].repositoryName' --output json
 ```
 
----
+Verify that none of the nine lab repositories remain before proceeding. Terraform refreshes state during destroy and skips repositories already deleted.
 
-## Step 7 — Release Any Stuck Terraform State Lock
-
-If a previous terraform run was interrupted, the S3 lock file may still exist:
+## Step 7 — Verify the Terraform state is available
 
 ```bash
-# Replace with your actual bucket name
-export TF_STATE_BUCKET=zen-pharma-terraform-state-ravdy
-
-aws s3 rm s3://${TF_STATE_BUCKET}/envs/${ENV}/terraform.tfstate.tflock
+aws s3api head-object --region "$AWS_REGION" --expected-bucket-owner "$AWS_ACCOUNT_ID" \
+  --bucket "$TF_STATE_BUCKET" --key "$TF_STATE_KEY" \
+  --query '{Size:ContentLength,LastModified:LastModified}' --output json
 ```
 
----
+If the state object is missing or unreadable, stop before running Terraform Destroy. Wait for any active Terraform run to finish and leave the state lock in place.
 
 ## Step 8 — Run Terraform Destroy
 
-You can either trigger the GitHub Actions destroy workflow (recommended) or run locally.
+1. Open [Terraform Infrastructure in AneeshAS/infra](https://github.com/AneeshAS/infra/actions/workflows/terraform.yml).
+2. Select **Run workflow** on `main`.
+3. Select action `destroy` and enter `destroy` in the confirmation field.
+4. Approve the `dev` environment gate and wait for the **Terraform Destroy** job to succeed.
 
-### Option A — GitHub Actions (recommended)
+The current lab configuration deletes RDS without a final snapshot. Wait for the workflow to report `Destroy complete!`. If it fails, keep the state bucket so you can retry.
 
-1. Go to the infra repo → **Actions** → **Terraform Infrastructure**
-2. Click **Run workflow**
-3. Set `action = destroy`, type `destroy` in the confirm field
-4. Approve at the `dev` environment gate
-
-### Option B — Local
+For a local destroy, use the same DEV inputs and AWS account as the workflow. Terraform prompts for any required inputs you have not already provided through your normal local configuration.
 
 ```bash
-cd infra/envs/${ENV}
-terraform init
-terraform destroy \
-  -var="db_password=<your-db-password>" \
-  -var="jwt_secret=<your-jwt-secret>" \
-  -var="github_org=<your-github-org>" \
-  -auto-approve
+terraform -chdir="$HOME/devops/zenpharma/infra/envs/dev" init
+terraform -chdir="$HOME/devops/zenpharma/infra/envs/dev" destroy -var=github_org=AneeshAS
 ```
 
-Expected output at the end:
+## Step 9 — Verify infrastructure cleanup
 
-```
-Destroy complete! Resources: XX destroyed.
-```
-
----
-
-## Step 9 — Verify Cleanup
+The following checks should return an empty list for the lab resources:
 
 ```bash
-# Confirm EKS cluster is gone
-aws eks describe-cluster --name $CLUSTER_NAME --region $AWS_REGION 2>&1 | grep "No cluster"
+aws eks list-clusters --region "$AWS_REGION" \
+  --query "clusters[?@=='${CLUSTER_NAME}']" --output json
 
-# Confirm RDS is gone
-aws rds describe-db-instances \
-  --query "DBInstances[?contains(DBInstanceIdentifier,'pharma-${ENV}')].DBInstanceIdentifier" \
-  --output text
+aws rds describe-db-instances --region "$AWS_REGION" \
+  --query "DBInstances[?DBInstanceIdentifier=='pharma-dev-postgres'].DBInstanceIdentifier" --output json
 
-# Confirm VPC is gone
-aws ec2 describe-vpcs \
-  --filters "Name=tag:Name,Values=pharma-${ENV}-vpc" \
-  --query 'Vpcs[*].VpcId' --output text
-# Should return empty
+aws ec2 describe-vpcs --region "$AWS_REGION" --filters Name=tag:Name,Values=pharma-dev-vpc \
+  --query 'Vpcs[].VpcId' --output json
 ```
 
-Environment is fully destroyed. Proceed to the recreation runbook when ready.
+## Step 10 — Delete the Terraform state bucket last
+
+Run this only after **Terraform Destroy succeeds** and Step 9 confirms that the lab infrastructure is gone. The script permanently deletes the state bucket, all object versions, and delete markers.
+
+```bash
+bash ~/devops/zenpharma/utils/aws-cleanup.sh
+```

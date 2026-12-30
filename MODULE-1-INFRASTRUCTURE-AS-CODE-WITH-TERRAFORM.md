@@ -44,7 +44,7 @@ You will be prompted for 4 values:
 ```
 AWS Access Key ID [None]: <paste your Access Key ID>
 AWS Secret Access Key [None]: <paste your Secret Access Key>
-Default region name [None]: us-east-1
+Default region name [None]: ap-southeast-2
 Default output format [None]: json
 ```
 
@@ -58,8 +58,8 @@ aws sts get-caller-identity
 ```json
 {
     "UserId": "AIDAXXXXXXXXXXXXXXXXX",
-    "Account": "123456789012",
-    "Arn": "arn:aws:iam::123456789012:user/terraform-admin"
+    "Account": "810995309001",
+    "Arn": "arn:aws:iam::810995309001:user/terraform-admin"
 }
 ```
 
@@ -89,8 +89,8 @@ Forking is the quickest way — you get your own copy of the code under your Git
 5. Repeat for https://github.com/zenpharma/backend
 
 This gives you:
-- `https://github.com/<your-username>/frontend`
-- `https://github.com/<your-username>/backend`
+- `https://github.com/AneeshAS/frontend`
+- `https://github.com/AneeshAS/backend`
 
 ### Option B: Create Your Own Organization (Optional)
 
@@ -107,7 +107,7 @@ If you want the full experience of setting up an organization from scratch:
 
 Then create the `frontend` and `backend` repos inside the organization and push the source code to them.
 
-> **Note:** Throughout this course, replace `zenpharma` with your actual GitHub username or organization name wherever you see it in commands and configuration files.
+> Use `AneeshAS` as the GitHub owner for the lab repositories. The `zenpharma` frontend and backend links above identify the course repositories to fork.
 
 ### Step 1: Create the `infra` and `gitops` Repositories
 
@@ -136,16 +136,15 @@ Regardless of which option you chose above, you need to create two additional re
 ```bash
 cd ~/devops/zenpharma
 
-# Replace <your-username> with your GitHub username or org name
-git clone git@github.com:<your-username>/infra.git
-git clone git@github.com:<your-username>/frontend.git
-git clone git@github.com:<your-username>/backend.git
-git clone git@github.com:<your-username>/gitops.git
+git clone git@github.com:AneeshAS/infra.git
+git clone git@github.com:AneeshAS/frontend.git
+git clone git@github.com:AneeshAS/backend.git
+git clone git@github.com:AneeshAS/gitops.git
 ```
 
 > **Note:** If SSH is not yet configured (next step), use HTTPS temporarily:
 > ```bash
-> git clone https://github.com/<your-username>/infra.git
+> git clone https://github.com/AneeshAS/infra.git
 > ```
 
 Your directory should now look like:
@@ -244,7 +243,7 @@ Type `yes` and press Enter.
 
 **Expected output:**
 ```
-Hi your-username! You've successfully authenticated, but GitHub does not provide shell access.
+Hi AneeshAS! You've successfully authenticated, but GitHub does not provide shell access.
 ```
 
 ### Step 6: Update Repository Remotes to SSH (If Needed)
@@ -252,18 +251,17 @@ Hi your-username! You've successfully authenticated, but GitHub does not provide
 If you cloned repos with HTTPS earlier, update them to use SSH:
 
 ```bash
-# Replace <your-username> with your GitHub username or org name
 cd ~/devops/zenpharma/infra
-git remote set-url origin git@github.com:<your-username>/infra.git
+git remote set-url origin git@github.com:AneeshAS/infra.git
 
 cd ~/devops/zenpharma/frontend
-git remote set-url origin git@github.com:<your-username>/frontend.git
+git remote set-url origin git@github.com:AneeshAS/frontend.git
 
 cd ~/devops/zenpharma/backend
-git remote set-url origin git@github.com:<your-username>/backend.git
+git remote set-url origin git@github.com:AneeshAS/backend.git
 
 cd ~/devops/zenpharma/gitops
-git remote set-url origin git@github.com:<your-username>/gitops.git
+git remote set-url origin git@github.com:AneeshAS/gitops.git
 ```
 
 **Verify each remote:**
@@ -271,8 +269,8 @@ git remote set-url origin git@github.com:<your-username>/gitops.git
 cd ~/devops/zenpharma/infra
 git remote -v
 # Expected:
-# origin  git@github.com:<your-username>/infra.git (fetch)
-# origin  git@github.com:<your-username>/infra.git (push)
+# origin  git@github.com:AneeshAS/infra.git (fetch)
+# origin  git@github.com:AneeshAS/infra.git (push)
 ```
 
 > **No tag needed** — this step has no code changes.
@@ -285,17 +283,15 @@ Terraform stores the state of your infrastructure in a **state file**. By defaul
 
 ### Step 1: Create the S3 Bucket
 
-Replace `<your-name>` with a unique identifier (S3 bucket names must be globally unique):
+The lab backend uses `zen-pharma-terraform-state-aneeshas`. S3 bucket names must be globally unique.
 
 ```bash
 git_id="aneeshas"
 aws s3api create-bucket \
   --bucket zen-pharma-terraform-state-"${git_id}" \
-  --region us-east-1
+  --region ap-southeast-2 \
+  --create-bucket-configuration LocationConstraint=ap-southeast-2
 ```
-
-> **Note:** For `us-east-1`, you do NOT need the `--create-bucket-configuration` flag. For other regions, add:
-> `--create-bucket-configuration LocationConstraint=<region>`
 
 ### Step 2: Enable Versioning
 
@@ -382,7 +378,7 @@ aws s3api get-bucket-encryption \
 ### Step 6: Verify in AWS Console (GUI)
 
 1. Go to https://console.aws.amazon.com/s3/
-2. You should see your bucket `zen-pharma-terraform-state-<your-name>`
+2. You should see your bucket `zen-pharma-terraform-state-aneeshas`
 3. Click on the bucket → **Properties** tab
 4. Scroll to **Bucket Versioning** — it should say **Enabled**
 5. Scroll to **Default encryption** — it should say **SSE-S3** with **Bucket Key enabled**
@@ -500,7 +496,7 @@ variable "env" {
 variable "region" {
   description = "AWS region"
   type        = string
-  default     = "us-east-1"
+  default     = "ap-southeast-2"
 }
 
 variable "vpc_cidr" {
@@ -576,7 +572,7 @@ module "vpc" {
 > - We use the official **terraform-aws-modules/vpc** community module instead of writing raw `aws_vpc`, `aws_subnet`, etc. resources. This saves hundreds of lines of code.
 > - **`single_nat_gateway = true`** — Uses one NAT Gateway instead of one per AZ. Saves ~$30/month but is a single point of failure. Fine for dev, not for production.
 > - **Subnet tags** — The `kubernetes.io/role/elb` and `kubernetes.io/role/internal-elb` tags tell the AWS Load Balancer Controller which subnets to use when creating ALBs.
-> - **2 AZs** (`us-east-1a`, `us-east-1b`) — Gives us high availability without the cost of 3 AZs.
+> - **2 AZs** (`ap-southeast-2a`, `ap-southeast-2b`) — Gives us high availability without the cost of 3 AZs.
 
 **File: `modules/vpc/outputs.tf`**
 
@@ -622,9 +618,9 @@ code ~/devops/zenpharma/infra/envs/dev/backend.tf
 ```hcl
 terraform {
   backend "s3" {
-    bucket       = "zen-pharma-terraform-state-<your-name>"  # Replace with your S3 bucket name
+    bucket       = "zen-pharma-terraform-state-aneeshas"  # Replace with your S3 bucket name
     key          = "envs/dev/terraform.tfstate"
-    region       = "us-east-1"
+    region       = "ap-southeast-2"
     encrypt      = true
     use_lockfile = true   # S3 native locking (Terraform >= 1.11)
   }
@@ -652,7 +648,7 @@ terraform {
 }
 
 provider "aws" {
-  region = "us-east-1"
+  region = "ap-southeast-2"
 
   default_tags {
     tags = {
@@ -696,7 +692,7 @@ code ~/devops/zenpharma/infra/envs/dev/main.tf
 locals {
   project = "pharma"
   env     = "dev"
-  region  = "us-east-1"
+  region  = "ap-southeast-2"
 }
 
 data "aws_caller_identity" "current" {}
@@ -826,22 +822,22 @@ Apply complete! Resources: 24 added, 0 changed, 0 destroyed.
 ### Step 5: Verify in AWS Console
 
 1. Go to https://console.aws.amazon.com/vpc/
-2. Make sure you're in the **us-east-1** region (top right dropdown)
+2. Make sure you're in the **ap-southeast-2** region (top right dropdown)
 3. Click **Your VPCs** — you should see `pharma-dev-vpc`
 4. Click **Subnets** — you should see 6 subnets:
-   - `pharma-dev-vpc-public-us-east-1a`
-   - `pharma-dev-vpc-public-us-east-1b`
-   - `pharma-dev-vpc-private-us-east-1a`
-   - `pharma-dev-vpc-private-us-east-1b`
-   - `pharma-dev-vpc-db-us-east-1a`
-   - `pharma-dev-vpc-db-us-east-1b`
+   - `pharma-dev-vpc-public-ap-southeast-2a`
+   - `pharma-dev-vpc-public-ap-southeast-2b`
+   - `pharma-dev-vpc-private-ap-southeast-2a`
+   - `pharma-dev-vpc-private-ap-southeast-2b`
+   - `pharma-dev-vpc-db-ap-southeast-2a`
+   - `pharma-dev-vpc-db-ap-southeast-2b`
 5. Click **NAT gateways** — you should see 1 NAT Gateway
 6. Click **Internet gateways** — you should see 1 Internet Gateway attached to the VPC
 
 ### Step 6: Inspect the State File in S3
 
 1. Go to https://console.aws.amazon.com/s3/
-2. Click on your bucket `zen-pharma-terraform-state-<your-name>`
+2. Click on your bucket `zen-pharma-terraform-state-aneeshas`
 3. Navigate to `envs/dev/`
 4. You should see `terraform.tfstate` — this is your state file
 5. Click on it → **Versions** tab — you should see at least one version
@@ -902,6 +898,12 @@ variable "aws_account_id" {
 variable "github_org" {
   description = "GitHub organization or username that owns frontend and backend"
   type        = string
+}
+
+variable "github_frontend_develop_subject" {
+  description = "Exact GitHub OIDC subject for frontend develop when the fork uses immutable IDs"
+  type        = string
+  default     = null
 }
 ```
 
@@ -1181,6 +1183,8 @@ resource "aws_iam_role_policy_attachment" "alb_controller_policy_attachment" {
 
 This is separate from IRSA. It allows GitHub Actions to assume an AWS IAM role without storing any static AWS credentials in GitHub Secrets.
 
+The `AneeshAS/frontend` fork includes the GitHub owner ID (`10044532`) and repository ID (`1507428235`) in its OIDC subject. The DEV environment passes the exact subject for `develop` to the IAM module. AWS checks it when the frontend workflow requests credentials to push to ECR. [GitHub OIDC subject format](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims)
+
 **File: `modules/iam/github-actions-oidc.tf`**
 
 ```hcl
@@ -1233,7 +1237,7 @@ data "aws_iam_policy_document" "github_actions_assume_role" {
       variable = "token.actions.githubusercontent.com:sub"
       values = [
         "repo:${var.github_org}/frontend:ref:refs/heads/main",
-        "repo:${var.github_org}/frontend:ref:refs/heads/develop",
+        coalesce(var.github_frontend_develop_subject, "repo:${var.github_org}/frontend:ref:refs/heads/develop"),
         "repo:${var.github_org}/backend:ref:refs/heads/main",
         "repo:${var.github_org}/backend:ref:refs/heads/develop",
       ]
@@ -1908,7 +1912,7 @@ Now update the dev environment to use all 6 modules. The order matters because o
 locals {
   project = "pharma"
   env     = "dev"
-  region  = "us-east-1"
+  region  = "ap-southeast-2"
 }
 
 data "aws_caller_identity" "current" {}
@@ -1978,6 +1982,9 @@ module "iam" {
   oidc_provider_url = module.eks.cluster_oidc_issuer_url
   aws_account_id    = data.aws_caller_identity.current.account_id
   github_org        = var.github_org
+
+  # GitHub includes the account and repository IDs for this fork's DEV builds.
+  github_frontend_develop_subject = var.github_org == "AneeshAS" ? "repo:AneeshAS@10044532/frontend@1507428235:ref:refs/heads/develop" : null
 }
 
 module "secrets_manager" {
@@ -2028,7 +2035,7 @@ terraform {
 }
 
 provider "aws" {
-  region = "us-east-1"
+  region = "ap-southeast-2"
 
   default_tags {
     tags = {
@@ -2071,7 +2078,7 @@ variable "jwt_secret" {
 variable "github_org" {
   description = "GitHub username or organization that owns frontend and backend"
   type        = string
-  default     = "zenpharma"
+  default     = "AneeshAS"
 }
 ```
 
@@ -2127,8 +2134,7 @@ We need to pass the sensitive variables. Create a `terraform.tfvars` file — Te
 cat > ~/devops/zenpharma/infra/envs/dev/terraform.tfvars << 'EOF'
 db_password = "Passw0rd2025!Pharma"
 jwt_secret  = "zen-pharma-jwt-s3cret-k3y-2025-xtra"
-github_org  = "zenpharma"
-github_org  = "zenpharma"
+github_org  = "AneeshAS"
 EOF
 ```
 
@@ -2161,18 +2167,18 @@ Apply complete! Resources: XX added, 0 changed, 0 destroyed.
 Outputs:
 
 eks_cluster_name = "pharma-dev-cluster"
-rds_endpoint = "pharma-dev-postgres.xxxxxxxxxxxx.us-east-1.rds.amazonaws.com:5432"
+rds_endpoint = "pharma-dev-postgres.xxxxxxxxxxxx.ap-southeast-2.rds.amazonaws.com:5432"
 ```
 
 ### Step 4: Configure kubectl
 
 ```bash
-aws eks update-kubeconfig --name pharma-dev-cluster --region us-east-1
+aws eks update-kubeconfig --name pharma-dev-cluster --region ap-southeast-2
 ```
 
 **Expected output:**
 ```
-Added new context arn:aws:eks:us-east-1:123456789012:cluster/pharma-dev-cluster to /Users/your-user/.kube/config
+Added new context arn:aws:eks:ap-southeast-2:810995309001:cluster/pharma-dev-cluster to /Users/your-user/.kube/config
 ```
 
 ### Step 5: Verify Cluster Access
@@ -2246,14 +2252,14 @@ Destroy complete! Resources: XX destroyed.
 
 ```bash
 # Check no EKS clusters remain
-aws eks list-clusters --region us-east-1
+aws eks list-clusters --region ap-southeast-2
 
 # Check no RDS instances remain
-aws rds describe-db-instances --region us-east-1 \
+aws rds describe-db-instances --region ap-southeast-2 \
   --query 'DBInstances[].DBInstanceIdentifier'
 
 # Check no VPCs remain (besides the default VPC)
-aws ec2 describe-vpcs --region us-east-1 \
+aws ec2 describe-vpcs --region ap-southeast-2 \
   --query 'Vpcs[?Tags].VpcId'
 ```
 

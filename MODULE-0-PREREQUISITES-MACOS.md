@@ -78,7 +78,7 @@ Module 1 also uses SSH Git remotes in some examples. Follow its section 1.3 if y
 
 Check `git config --get user.name` and `git config --get user.email`. If either is missing, set it with `git config --global user.name "Your Name"` or `git config --global user.email "your-email@example.com"`.
 
-If your AWS lab uses IAM Identity Center, use the SSO start URL and region supplied by your administrator. Use `us-east-1` as the CLI default region if you’re following the course examples. Sign in with the assigned lab role and export the profile again in any new terminal used for the course. If you already have a working AWS profile, use it and run the identity check. Otherwise, see the authentication instructions in Module 1. [AWS CLI SSO configuration](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html)
+If your AWS lab uses IAM Identity Center, use the SSO start URL and region supplied by your administrator. Set the AWS CLI default region to `ap-southeast-2` for this lab. Sign in with the assigned lab role and export the profile again in any new terminal used for the course. If you already have a working AWS profile, use it and run the identity check. Otherwise, see the authentication instructions in Module 1. [AWS CLI SSO configuration](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html)
 
 ```bash
 aws configure sso --profile zenpharma-dev
@@ -189,12 +189,12 @@ Once the frontend Dockerfile is available, build and run it locally:
 ```bash
 cd ~/devops/zenpharma/frontend
 podman build -t pharma-ui .
-podman run --rm -p 127.0.0.1:8080:80 pharma-ui
+podman run --rm -p 127.0.0.1:8080:80 --add-host=api-gateway:127.0.0.1 pharma-ui
 ```
 
-Open `http://localhost:8080` and press **Ctrl+C** in Terminal when you’re done. If Nginx reports `host not found in upstream "api-gateway"`, add `--add-host api-gateway:127.0.0.1` before the image name in the run command to test the UI by itself. The API will be unavailable in that test. [Podman build reference](https://docs.podman.io/en/latest/markdown/podman-build.1.html) · [Podman run reference](https://docs.podman.io/en/latest/markdown/podman-run.1.html)
+Open `http://localhost:8080` and press **Ctrl+C** in Terminal when you’re done. The `--add-host` flag lets Nginx start by resolving `api-gateway` during the frontend-only test. API calls still need a running backend. [Podman build reference](https://docs.podman.io/en/latest/markdown/podman-build.1.html) · [Podman run reference](https://docs.podman.io/en/latest/markdown/podman-run.1.html)
 
-Use the Docker commands in the GitHub Actions workflows, which run on GitHub’s runners. Module 4 also covers SonarCloud setup for those workflows. [Module 4](MODULE-4-DOCKERIZE-AND-BUILD-CICD-FOR-FRONTEND.md)
+Use the Docker commands in the GitHub Actions workflows, which run on GitHub’s runners. Module 4 also covers SonarCloud setup for those workflows. [Module 4 for macOS](MODULE-4-DOCKERIZE-AND-BUILD-CICD-FOR-FRONTEND-MACOS.md)
 
 ### Module 7 health check
 
@@ -202,4 +202,4 @@ Run `jq --version` to check for the JSON tool used in the health check. If it is
 
 The course’s CI runners and container builds supply the application build runtimes. Host installs of Node.js, Java, and Maven are optional for development outside those builds.
 
-**Next** [Module 1 — Infrastructure as Code with Terraform](MODULE-1-INFRASTRUCTURE-AS-CODE-WITH-TERRAFORM.md)
+**Next** [Module 1 — Infrastructure as Code with Terraform on macOS](MODULE-1-INFRASTRUCTURE-AS-CODE-WITH-TERRAFORM-MACOS.md)

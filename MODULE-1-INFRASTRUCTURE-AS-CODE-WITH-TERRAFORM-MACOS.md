@@ -669,6 +669,12 @@ variable "github_org" {
   description = "GitHub organization or username that owns frontend and backend"
   type        = string
 }
+
+variable "github_frontend_develop_subject" {
+  description = "Exact GitHub OIDC subject for frontend develop when the fork uses immutable IDs"
+  type        = string
+  default     = null
+}
 ```
 
 ### Step 3: Create the IAM Module — IRSA Roles
@@ -982,6 +988,8 @@ This flow uses **GitHub** as the OIDC issuer. A job with `id-token: write` reque
 
 The [Module 2 Terraform workflow](MODULE-2-AUTOMATING-TERRAFORM-WITH-GITHUB-ACTIONS.md) uses AWS access keys in the course example. This OIDC role is scoped to the application repositories. An `infra` workflow would need matching trust conditions and permissions for its Terraform operations.
 
+The `AneeshAS/frontend` fork includes the GitHub owner ID (`10044532`) and repository ID (`1507428235`) in its OIDC subject. The DEV environment passes the exact subject for `develop` to the IAM module. AWS checks it when the frontend workflow requests credentials to push to ECR. [GitHub OIDC subject format](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims)
+
 **File: `modules/iam/github-actions-oidc.tf`**
 
 | Terraform block name | What it does |
@@ -1035,11 +1043,11 @@ data "aws_iam_policy_document" "github_actions_assume_role" {
 
     condition {
       test     = "StringLike"
-      # Here the subject identifies a GitHub repository and branch.
+      # GitHub can include immutable owner and repository IDs in the subject.
       variable = "token.actions.githubusercontent.com:sub"
       values = [
         "repo:${var.github_org}/frontend:ref:refs/heads/main",
-        "repo:${var.github_org}/frontend:ref:refs/heads/develop",
+        coalesce(var.github_frontend_develop_subject, "repo:${var.github_org}/frontend:ref:refs/heads/develop"),
         "repo:${var.github_org}/backend:ref:refs/heads/main",
         "repo:${var.github_org}/backend:ref:refs/heads/develop",
       ]
@@ -1782,6 +1790,9 @@ module "iam" {
   oidc_provider_url = module.eks.cluster_oidc_issuer_url
   aws_account_id    = data.aws_caller_identity.current.account_id
   github_org        = var.github_org
+
+  # GitHub includes the account and repository IDs for this fork's DEV builds.
+  github_frontend_develop_subject = var.github_org == "AneeshAS" ? "repo:AneeshAS@10044532/frontend@1507428235:ref:refs/heads/develop" : null
 }
 
 module "secrets_manager" {
@@ -1958,7 +1969,7 @@ Terraform automatically loads `terraform.tfvars` from `infra/envs/dev`, so `terr
   cat > terraform.tfvars <<'EOF'
 db_password = "Passw0rd2025!Pharma"
 jwt_secret  = "zen-pharma-jwt-s3cret-k3y-2025-xtra"
-github_org  = "zenpharma"
+github_org  = "AneeshAS"
 EOF
 )
 ```
@@ -2023,7 +2034,7 @@ aws eks update-kubeconfig --name pharma-dev-cluster --region ap-southeast-2
 
 **Expected output:**
 ```
-Added new context arn:aws:eks:ap-southeast-2:123456789012:cluster/pharma-dev-cluster to /Users/your-user/.kube/config
+Added new context arn:aws:eks:ap-southeast-2:810995309001:cluster/pharma-dev-cluster to /Users/your-user/.kube/config
 ```
 
 ### Step 5: Verify Cluster Access

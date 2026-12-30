@@ -82,8 +82,8 @@ replicaCount: 1
 fullnameOverride: pharma-ui
 
 image:
-  repository: <YOUR_ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/pharma-ui
-  tag: v1.0.0
+  repository: 810995309001.dkr.ecr.ap-southeast-2.amazonaws.com/pharma-ui
+  tag: sha-pending
   pullPolicy: Always
 
 service:
@@ -167,9 +167,9 @@ EOF
 > - `alb.ingress.kubernetes.io/group.name`: `pharma-qa` instead of `pharma-dev` — this creates a separate ALB for QA traffic
 > - `host`: `qa.pharma.internal` instead of `""` — QA has a hostname for routing
 > - `configmap.ENV`: `qa` instead of `dev` — the application knows which environment it's in
-> - `image.tag`: starts as `v1.0.0` (a placeholder) — the CI pipeline will update this when promoting from DEV
+> - `image.tag` starts as `sha-pending`. The first QA promotion PR replaces it with the tag already deployed in DEV.
 
-> **Why a placeholder tag like `v1.0.0`?** When ArgoCD first sees this file, we don't have a QA-promoted image yet. The placeholder prevents ArgoCD from trying to pull an image that doesn't exist. Once the first QA promotion PR is merged, CI will replace this tag with the actual image SHA.
+> Merge the first QA promotion PR before syncing the QA Application. An Application synced with `sha-pending` will try to pull that tag from ECR.
 
 > **Extending to backend services:** If you want to apply this pattern to the 8 backend services later, copy each `envs/dev/values-<service>.yaml` to `envs/qa/values-<service>.yaml` and update `group.name`, `host`, `SPRING_PROFILES_ACTIVE` (or `NODE_ENV` for notification-service), and `serviceAccount.annotations` the same way.
 
@@ -199,7 +199,7 @@ spec:
   project: pharma
 
   source:
-    repoURL: https://github.com/<YOUR_ORG>/zen-gitops.git
+    repoURL: https://github.com/AneeshAS/gitops.git
     targetRevision: HEAD
     path: helm-charts
     helm:
@@ -239,16 +239,9 @@ EOF
 
 > **Extending to backend services:** Each backend service would get its own `argocd/apps/qa/<service>-app.yaml` following the same template — just change `metadata.name`, `app` label, and `helm.valueFiles` to point at that service's QA values file.
 
-### Step 3: Apply the QA ArgoCD App
+### Step 3: Prepare to Apply the QA ArgoCD App
 
-```bash
-kubectl apply -f argocd/apps/qa/pharma-ui-app.yaml
-```
-
-**Expected output:**
-```
-application.argoproj.io/pharma-ui-qa created
-```
+Keep the Application manifest in Git. Apply it in section 8.4 after the first QA promotion PR replaces `sha-pending` with a published image tag.
 
 ### Step 4: Commit and Push
 
@@ -283,8 +276,8 @@ cat > envs/prod/values-pharma-ui.yaml << 'EOF'
 replicaCount: 1
 fullnameOverride: pharma-ui
 image:
-  repository: <YOUR_ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/pharma-ui
-  tag: v1.0.0
+  repository: 810995309001.dkr.ecr.ap-southeast-2.amazonaws.com/pharma-ui
+  tag: sha-pending
   pullPolicy: Always
 service:
   type: ClusterIP
@@ -392,7 +385,7 @@ spec:
   project: pharma
 
   source:
-    repoURL: https://github.com/<YOUR_ORG>/zen-gitops.git
+    repoURL: https://github.com/AneeshAS/gitops.git
     targetRevision: HEAD
     path: helm-charts
     helm:
@@ -425,16 +418,9 @@ EOF
 
 > **Extending to backend services:** Each backend service would get its own `argocd/apps/prod/<service>-app.yaml` following the same template.
 
-### Step 3: Apply the Prod ArgoCD App
+### Step 3: Prepare to Apply the Prod ArgoCD App
 
-```bash
-kubectl apply -f argocd/apps/prod/pharma-ui-app.yaml
-```
-
-**Expected output:**
-```
-application.argoproj.io/pharma-ui-prod created
-```
+Keep the Application manifest in Git. Apply it in section 8.5 after the first PROD promotion PR replaces `sha-pending` with a published image tag.
 
 ### Step 4: Commit and Push
 
@@ -467,7 +453,7 @@ QA promotion is a separate manual step. Once you've validated the DEV deployment
 
 **Option A — GitHub UI:**
 
-1. Go to your frontend repo: `https://github.com/<YOUR_ORG>/frontend`
+1. Go to your frontend repo: `https://github.com/AneeshAS/frontend`
 2. Click the **Actions** tab
 3. In the left sidebar, click **Promote pharma-ui to QA**
 4. Click **Run workflow** (top right)
@@ -477,7 +463,7 @@ QA promotion is a separate manual step. Once you've validated the DEV deployment
 **Option B — GitHub CLI:**
 
 ```bash
-gh workflow run promote-qa-pharma-ui.yml --repo <YOUR_ORG>/frontend
+gh workflow run promote-qa-pharma-ui.yml --repo AneeshAS/frontend
 ```
 
 The workflow reads the image tag currently running in DEV (`envs/dev/values-pharma-ui.yaml`) and opens a PR in the gitops repo to promote that exact image to QA.
@@ -487,7 +473,7 @@ The workflow reads the image tag currently running in DEV (`envs/dev/values-phar
 Navigate to your gitops repository on GitHub:
 
 ```
-https://github.com/<YOUR_ORG>/gitops/pulls
+https://github.com/AneeshAS/gitops/pulls
 ```
 
 You should see a pull request titled something like:
@@ -499,25 +485,25 @@ promote(qa): pharma-ui → sha-xxxxxxx
 Alternatively, use the CLI:
 
 ```bash
-gh pr list --repo <YOUR_ORG>/gitops
+gh pr list --repo AneeshAS/gitops
 ```
 
 **Expected output:**
 ```
-#12  promote(qa): pharma-ui → sha-b8aa312  promote/qa/pharma-ui/sha-b8aa312  main
+#12  promote(qa): pharma-ui → sha-abc1234  promote/qa/pharma-ui/sha-abc1234  main
 ```
 
 ### Step 3: Review the PR
 
-Click on the PR and examine the diff. You should see:
+Click on the PR and examine the diff. The example below uses `sha-abc1234`. Your PR will use the actual tag from the DEV values file.
 
 ```diff
 --- a/envs/qa/values-pharma-ui.yaml
 +++ b/envs/qa/values-pharma-ui.yaml
 @@ -5,7 +5,7 @@ image:
-   repository: <ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/pharma-ui
--  tag: v1.0.0
-+  tag: sha-b8aa312
+   repository: 810995309001.dkr.ecr.ap-southeast-2.amazonaws.com/pharma-ui
+-  tag: sha-pending
++  tag: sha-abc1234
    pullPolicy: Always
 ```
 
@@ -533,15 +519,15 @@ The PR body includes a checklist:
 After reviewing, merge the PR. You can do this via the GitHub UI (click **Merge pull request**) or via the CLI:
 
 ```bash
-gh pr merge <PR_NUMBER> --repo <YOUR_ORG>/gitops --merge
+gh pr merge <PR_NUMBER> --repo AneeshAS/gitops --merge
 ```
 
 ### Step 5: Verify QA Deployment
 
-ArgoCD will detect the change within 3 minutes and sync the QA deployment automatically.
+For the first QA promotion, apply the manifest after merging the PR. Argo CD will sync the QA deployment automatically.
 
 ```bash
-# Wait a moment for ArgoCD to detect the change, then check
+kubectl apply -f ~/devops/zenpharma/gitops/argocd/apps/qa/pharma-ui-app.yaml
 kubectl get pods -n qa
 ```
 
@@ -558,7 +544,7 @@ kubectl get ingress -n qa
 **Expected output:**
 ```
 NAME        CLASS   HOSTS                  ADDRESS                                      PORTS   AGE
-pharma-ui   alb     qa.pharma.internal     k8s-pharmaq-xxxxxxxx-xxxxxxxxxx.us-east-1.elb.amazonaws.com   80      60s
+pharma-ui   alb     qa.pharma.internal     k8s-pharmaq-xxxxxxxx-xxxxxxxxxx.ap-southeast-2.elb.amazonaws.com   80      60s
 ```
 
 ### Step 6: Check ArgoCD UI
@@ -580,7 +566,7 @@ Production promotion is intentionally manual. Someone must explicitly decide "th
 
 **Option A — GitHub UI:**
 
-1. Go to your frontend repo: `https://github.com/<YOUR_ORG>/frontend`
+1. Go to your frontend repo: `https://github.com/AneeshAS/frontend`
 2. Click the **Actions** tab
 3. In the left sidebar, click **Promote pharma-ui to PROD**
 4. Click **Run workflow** (top right)
@@ -590,7 +576,7 @@ Production promotion is intentionally manual. Someone must explicitly decide "th
 **Option B — GitHub CLI:**
 
 ```bash
-gh workflow run promote-prod-pharma-ui.yml --repo <YOUR_ORG>/frontend
+gh workflow run promote-prod-pharma-ui.yml --repo AneeshAS/frontend
 ```
 
 ### Step 2: Understand What the Workflow Does
@@ -611,7 +597,7 @@ The `promote-prod-pharma-ui.yml` workflow executes these steps:
 Navigate to your gitops repository's pull requests. You should see:
 
 ```
-promote(prod): pharma-ui → sha-b8aa312
+promote(prod): pharma-ui → sha-abc1234
 ```
 
 The PR body contains a structured checklist:
@@ -620,9 +606,9 @@ The PR body contains a structured checklist:
 ## PROD Promotion
 
 Service : pharma-ui
-Image   : sha-b8aa312
-Promoted from QA by : your-username
-Workflow run : https://github.com/<YOUR_ORG>/frontend/actions/runs/12345
+Image   : sha-abc1234
+Promoted from QA by : AneeshAS
+Workflow run : https://github.com/AneeshAS/frontend/actions/runs/12345
 
 ## Pre-merge Checklist
 - [ ] QA sign-off received
@@ -646,14 +632,15 @@ After merging, trigger sync in ArgoCD and monitor the rollout.
 After completing the checklist review, merge the PR:
 
 ```bash
-gh pr merge <PR_NUMBER> --repo <YOUR_ORG>/gitops --merge
+gh pr merge <PR_NUMBER> --repo AneeshAS/gitops --merge
 ```
 
 ### Step 5: Verify Prod Deployment
 
-ArgoCD syncs PROD automatically (in our course setup):
+For the first PROD promotion, apply the manifest after merging the PR. Argo CD syncs PROD automatically in this example.
 
 ```bash
+kubectl apply -f ~/devops/zenpharma/gitops/argocd/apps/prod/pharma-ui-app.yaml
 kubectl get pods -n prod
 ```
 
@@ -670,7 +657,7 @@ kubectl get ingress -n prod
 **Expected output:**
 ```
 NAME        CLASS   HOSTS                   ADDRESS                                       PORTS   AGE
-pharma-ui   alb     prod.pharma.internal    k8s-pharmap-xxxxxxxx-xxxxxxxxxx.us-east-1.elb.amazonaws.com   80      90s
+pharma-ui   alb     prod.pharma.internal    k8s-pharmap-xxxxxxxx-xxxxxxxxxx.ap-southeast-2.elb.amazonaws.com   80      90s
 ```
 
 Verify in ArgoCD UI that `pharma-ui-prod` shows **Synced** and **Healthy**.
@@ -703,9 +690,9 @@ git log --oneline -10
 
 **Expected output:**
 ```
-a1b2c3d (HEAD -> main) Merge pull request #25 from promote/prod/pharma-ui/sha-b8aa312
-d4e5f6g promote(prod): pharma-ui → sha-b8aa312
-h8i9j0k Merge pull request #20 from promote/qa/pharma-ui/sha-b8aa312
+a1b2c3d (HEAD -> main) Merge pull request #25 from promote/prod/pharma-ui/sha-abc1234
+d4e5f6g promote(prod): pharma-ui → sha-abc1234
+h8i9j0k Merge pull request #20 from promote/qa/pharma-ui/sha-abc1234
 l1m2n3o feat: add PROD environment values and ArgoCD apps
 p4q5r6s feat: add QA environment values and ArgoCD apps
 ...
@@ -723,7 +710,7 @@ git revert <merge-commit-sha> -m 1
 
 **Expected output:**
 ```
-[main x9y8z7w] Revert "Merge pull request #25 from promote/prod/pharma-ui/sha-b8aa312"
+[main x9y8z7w] Revert "Merge pull request #25 from promote/prod/pharma-ui/sha-abc1234"
  1 file changed, 1 insertion(+), 1 deletion(-)
 ```
 
